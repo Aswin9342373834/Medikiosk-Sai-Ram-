@@ -6,19 +6,22 @@ import { useRouter } from 'next/navigation';
 import api from '../../lib/api';
 import { Navbar } from '../../components/Navbar';
 import { useTranslation } from '../../contexts/LanguageContext';
-import { Lock, Mail, ArrowRight, UserCheck, Stethoscope, ShieldCheck } from 'lucide-react';
+import { Lock, Mail, ArrowRight, UserCheck, Stethoscope, ShieldCheck, Eye, EyeOff, Clock } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
   const { t, language } = useTranslation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [isPendingDoctor, setIsPendingDoctor] = useState(false);
 
   const executeLogin = async (loginEmail: string, loginPass: string) => {
     setLoading(true);
     setError('');
+    setIsPendingDoctor(false);
     try {
       const res = await api.login({ email: loginEmail.trim(), password: loginPass });
       if (res.success && res.user) {
@@ -32,7 +35,12 @@ export default function LoginPage() {
       }
     } catch (err: any) {
       const msg = err.message || '';
-      if (msg.includes('Network') || msg.includes('Failed to fetch') || msg.includes('ECONNREFUSED') || msg.includes('timeout')) {
+      if (err.code === 'DOCTOR_PENDING_APPROVAL' || msg.includes('awaiting administrator approval')) {
+        setIsPendingDoctor(true);
+        setError('Your doctor account is awaiting administrator approval.');
+      } else if (err.code === 'DOCTOR_REJECTED' || msg.includes('rejected by the administrator')) {
+        setError('Your doctor registration request was rejected by the administrator.');
+      } else if (msg.includes('Network') || msg.includes('Failed to fetch') || msg.includes('ECONNREFUSED') || msg.includes('timeout')) {
         setError(
           language === 'ta'
             ? 'சேவையகத்தை இணைக்க முடியவில்லை. தயவுசெய்து மீண்டும் முயற்சிக்கவும்.'
@@ -105,8 +113,13 @@ export default function LoginPage() {
           </div>
 
           {error && (
-            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-medium rounded-xl">
-              {error}
+            <div className={`p-3 border text-xs font-medium rounded-xl flex items-start gap-2 ${
+              isPendingDoctor
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}>
+              {isPendingDoctor && <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />}
+              <span>{error}</span>
             </div>
           )}
 
@@ -135,13 +148,21 @@ export default function LoginPage() {
               <div className="relative">
                 <Lock className="w-5 h-5 text-slate-400 absolute left-3 top-3" />
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-hospital-500 outline-none"
+                  className="w-full pl-10 pr-10 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-hospital-500 outline-none"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-3 text-slate-400 hover:text-slate-600"
+                >
+                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
               </div>
             </div>
 

@@ -3,10 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Navbar } from '../../components/Navbar';
+import { AdminQueuePanel } from '../../components/AdminQueuePanel';
 import api from '../../lib/api';
 import { 
   Users, Stethoscope, Monitor, FileText, AlertTriangle, ShieldCheck, 
-  Activity, CheckCircle2, Clock, RefreshCw, BarChart2, ShieldAlert
+  Activity, CheckCircle2, Clock, RefreshCw, BarChart2, ShieldAlert, XCircle
 } from 'lucide-react';
 
 export default function AdminDashboardPage() {
@@ -27,18 +28,41 @@ export default function AdminDashboardPage() {
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
   const [schemes, setSchemes] = useState<any[]>([]);
+  const [doctorRequests, setDoctorRequests] = useState<any[]>([]);
+  const [patientsList, setPatientsList] = useState<any[]>([]);
+  const [adminAccounts, setAdminAccounts] = useState<any[]>([]);
+  const [adminInvitations, setAdminInvitations] = useState<any[]>([]);
+  const [inviteEmail, setInviteEmail] = useState<string>('');
+  const [generatedInviteCode, setGeneratedInviteCode] = useState<string | null>(null);
+  const [inviteLoading, setInviteLoading] = useState<boolean>(false);
+  const [doctorFilter, setDoctorFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
+  const [reviewActionLoading, setReviewActionLoading] = useState<string | null>(null);
+  const [reviewBanner, setReviewBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [deptForm, setDeptForm] = useState<{ name: string; code: string; clinicalMode: 'MEDICAL' | 'AYUSH'; description: string }>({
+    name: '',
+    code: '',
+    clinicalMode: 'MEDICAL',
+    description: ''
+  });
+  const [deptBanner, setDeptBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [deptSaving, setDeptSaving] = useState<boolean>(false);
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeView, setActiveView] = useState<'kpis' | 'departments' | 'kiosks' | 'logs' | 'schemes'>('kpis');
+  const [activeView, setActiveView] = useState<'kpis' | 'smartQueue' | 'doctorRequests' | 'patients' | 'admins' | 'departments' | 'kiosks' | 'logs' | 'schemes'>('kpis');
 
   const fetchAdminData = async () => {
     setLoading(true);
     try {
-      const [statsRes, deptRes, kioskRes, logsRes, schemeRes] = await Promise.all([
+      const [statsRes, deptRes, kioskRes, logsRes, schemeRes, docReqRes, patRes, adminRes, invRes] = await Promise.all([
         api.getAdminStats(),
         api.getAdminDepartments(),
         api.getAdminKiosks(),
         api.getAdminLogs(),
-        api.getAdminSchemes()
+        api.getAdminSchemes(),
+        api.getDoctorRequests('ALL'),
+        api.getAdminPatients(),
+        api.getAdminAccounts(),
+        api.getAdminInvitations()
       ]);
 
       if (statsRes.success) setStats(statsRes.data);
@@ -46,10 +70,121 @@ export default function AdminDashboardPage() {
       if (kioskRes.success) setKiosks(kioskRes.data);
       if (logsRes.success) setLogs(logsRes.data);
       if (schemeRes.success) setSchemes(schemeRes.data?.schemes || []);
+      if (docReqRes.success) setDoctorRequests(docReqRes.data || []);
+      if (patRes.success) setPatientsList(patRes.data || []);
+      if (adminRes.success) setAdminAccounts(adminRes.data || []);
+      if (invRes.success) setAdminInvitations(invRes.data || []);
     } catch (err: any) {
       console.warn('Admin fetch error:', err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCreateInvitation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteLoading(true);
+    setGeneratedInviteCode(null);
+    setReviewBanner(null);
+    try {
+      const res = await api.createAdminInvitation({
+        invitedEmail: inviteEmail.trim() || undefined,
+        expiresInHours: 48
+      });
+      if (res.success) {
+        setGeneratedInviteCode(res.invitationCode);
+        setInviteEmail('');
+        await fetchAdminData();
+      }
+    } catch (err: any) {
+      setReviewBanner({ type: 'error', text: err.message || 'Failed to create admin invitation.' });
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (id: string) => {
+    try {
+      await api.revokeAdminInvitation(id);
+      await fetchAdminData();
+    } catch (err: any) {
+      setReviewBanner({ type: 'error', text: err.message || 'Failed to revoke invitation.' });
+    }
+  };
+
+  const handleSaveDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeptSaving(true);
+    setDeptBanner(null);
+    try {
+      if (editingDeptId) {
+        const res = await api.updateAdminDepartment(editingDeptId, deptForm);
+        if (res.success) {
+          setDeptBanner({ type: 'success', text: res.message || 'Department updated.' });
+          setEditingDeptId(null);
+          setDeptForm({ name: '', code: '', clinicalMode: 'MEDICAL', description: '' });
+          await fetchAdminData();
+        }
+      } else {
+        const res = await api.createAdminDepartment(deptForm);
+        if (res.success) {
+          setDeptBanner({ type: 'success', text: res.message || 'Department created.' });
+          setDeptForm({ name: '', code: '', clinicalMode: 'MEDICAL', description: '' });
+          await fetchAdminData();
+        }
+      }
+    } catch (err: any) {
+      setDeptBanner({ type: 'error', text: err.message || 'Failed to save department.' });
+    } finally {
+      setDeptSaving(false);
+    }
+  };
+
+  const handleToggleDepartmentActive = async (dept: any) => {
+    setDeptBanner(null);
+    try {
+      const res = await api.updateAdminDepartment(dept._id, { active: !dept.active });
+      if (res.success) {
+        setDeptBanner({
+          type: 'success',
+          text: `${dept.name} is now ${!dept.active ? 'Active' : 'Inactive'}.`
+        });
+        await fetchAdminData();
+      }
+    } catch (err: any) {
+      setDeptBanner({ type: 'error', text: err.message || 'Failed to update department status.' });
+    }
+  };
+
+  const handleApproveDoctor = async (doctorId: string) => {
+    setReviewActionLoading(doctorId);
+    setReviewBanner(null);
+    try {
+      const res = await api.approveDoctorRequest(doctorId);
+      if (res.success) {
+        setReviewBanner({ type: 'success', text: res.message || 'Doctor account approved and activated.' });
+        await fetchAdminData();
+      }
+    } catch (err: any) {
+      setReviewBanner({ type: 'error', text: err.message || 'Failed to approve doctor request.' });
+    } finally {
+      setReviewActionLoading(null);
+    }
+  };
+
+  const handleRejectDoctor = async (doctorId: string) => {
+    setReviewActionLoading(doctorId);
+    setReviewBanner(null);
+    try {
+      const res = await api.rejectDoctorRequest(doctorId, 'Credentials could not be verified by hospital administration.');
+      if (res.success) {
+        setReviewBanner({ type: 'success', text: res.message || 'Doctor registration request rejected.' });
+        await fetchAdminData();
+      }
+    } catch (err: any) {
+      setReviewBanner({ type: 'error', text: err.message || 'Failed to reject doctor request.' });
+    } finally {
+      setReviewActionLoading(null);
     }
   };
 
@@ -108,9 +243,16 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* View Switcher Tabs */}
-        <div className="max-w-7xl mx-auto flex gap-2 pt-6 border-t border-slate-100 mt-6">
+        <div className="max-w-7xl mx-auto flex flex-wrap gap-2 pt-6 border-t border-slate-100 mt-6">
           {[
             { id: 'kpis', label: 'Operations Dashboard' },
+            { id: 'smartQueue', label: 'Smart OP Queue & Counter' },
+            {
+              id: 'doctorRequests',
+              label: `Doctor Registrations (${doctorRequests.filter((d) => d.approvalStatus === 'PENDING').length} Pending)`
+            },
+            { id: 'patients', label: `Patients (${patientsList.length})` },
+            { id: 'admins', label: `Admins & Invitations (${adminAccounts.length})` },
             { id: 'departments', label: `Departments (${departments.length})` },
             { id: 'kiosks', label: `Kiosks (${kiosks.length})` },
             { id: 'schemes', label: 'Government Schemes' },
@@ -243,45 +385,426 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* VIEW 2: DEPARTMENTAL LOADS */}
-        {activeView === 'departments' && (
+        {/* VIEW 1A: SMART OP QUEUE MANAGEMENT & COUNTER BOOKING */}
+        {activeView === 'smartQueue' && <AdminQueuePanel />}
+
+        {/* VIEW 1B: DOCTOR REGISTRATION REQUESTS */}
+        {activeView === 'doctorRequests' && (
           <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+            <div className="p-6 border-b border-slate-100 flex flex-wrap justify-between items-center gap-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">Departmental Outpatient Loads</h3>
-                <p className="text-xs text-slate-500">Live counts aggregated across specialized OPD rooms</p>
+                <h3 className="text-lg font-black text-slate-900">Doctor Registration Requests</h3>
+                <p className="text-xs text-slate-500">
+                  Review medical registration credentials before activating doctor portal access.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setDoctorFilter(status)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                      doctorFilter === status
+                        ? 'bg-hospital-700 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
               </div>
             </div>
 
+            {reviewBanner && (
+              <div className={`mx-6 mt-4 p-3 rounded-xl border text-xs font-bold ${
+                reviewBanner.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}>
+                {reviewBanner.text}
+              </div>
+            )}
+
+            <div className="p-6 space-y-4">
+              {doctorRequests
+                .filter((doc) => doctorFilter === 'ALL' || doc.approvalStatus === doctorFilter)
+                .map((doc) => (
+                  <div
+                    key={doc._id}
+                    className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-base font-black text-slate-900">{doc.name}</h4>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          doc.approvalStatus === 'APPROVED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : doc.approvalStatus === 'REJECTED'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}>
+                          {doc.approvalStatus || 'APPROVED'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1 text-xs text-slate-600">
+                        <div><strong>Email:</strong> {doc.userId?.email || 'N/A'}</div>
+                        <div><strong>Phone:</strong> {doc.phone || doc.userId?.phone || 'N/A'}</div>
+                        <div><strong>Reg. No:</strong> <span className="font-mono">{doc.licenseNumber}</span></div>
+                        <div><strong>Qualification:</strong> {doc.qualification || 'N/A'}</div>
+                        <div><strong>Specialization:</strong> {doc.specialization}</div>
+                        <div><strong>Department:</strong> {doc.department}</div>
+                        <div><strong>Experience:</strong> {doc.yearsOfExperience ?? 0} yrs</div>
+                        <div><strong>Hospital/Clinic:</strong> {doc.hospitalName || 'N/A'}</div>
+                      </div>
+                    </div>
+
+                    {doc.approvalStatus === 'PENDING' && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={reviewActionLoading === doc._id}
+                          onClick={() => handleApproveDoctor(doc._id)}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewActionLoading === doc._id}
+                          onClick={() => handleRejectDoctor(doc._id)}
+                          className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+              {doctorRequests.filter((doc) => doctorFilter === 'ALL' || doc.approvalStatus === doctorFilter).length === 0 && (
+                <div className="text-center py-10 text-xs text-slate-500">
+                  No doctor registration requests matching filter: <strong>{doctorFilter}</strong>.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 1C: PATIENT MANAGEMENT */}
+        {activeView === 'patients' && (
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-6 border-b border-slate-100">
+              <h3 className="text-lg font-black text-slate-900">Patient Management</h3>
+              <p className="text-xs text-slate-500">Registered patients and current clinical intake status</p>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 text-slate-500 font-extrabold uppercase border-b border-slate-200">
-                    <th className="p-4">Department Name</th>
-                    <th className="p-4">Code</th>
-                    <th className="p-4 text-center">Active Physicians</th>
-                    <th className="p-4 text-center">Current Waiting</th>
-                    <th className="p-4 text-center">Total Today</th>
+                    <th className="p-4">Name</th>
+                    <th className="p-4">Email</th>
+                    <th className="p-4">Phone</th>
+                    <th className="p-4">Gender</th>
+                    <th className="p-4">ABHA ID</th>
+                    <th className="p-4">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {departments.map((dept) => (
-                    <tr key={dept._id} className="hover:bg-slate-50 transition">
-                      <td className="p-4 font-bold text-slate-900">{dept.name}</td>
-                      <td className="p-4 font-mono text-slate-500">{dept.code}</td>
-                      <td className="p-4 text-center font-bold text-hospital-700">{dept.activeDoctors}</td>
-                      <td className="p-4 text-center">
-                        <span className={`px-2.5 py-1 rounded-full font-black text-[11px] ${
-                          dept.waitingCount > 10 ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'
-                        }`}>
-                          {dept.waitingCount}
+                  {patientsList.map((pat) => (
+                    <tr key={pat._id} className="hover:bg-slate-50">
+                      <td className="p-4 font-bold text-slate-900">{pat.name}</td>
+                      <td className="p-4 text-slate-600">{pat.userId?.email || 'N/A'}</td>
+                      <td className="p-4 text-slate-600">{pat.contactNumber || pat.userId?.phone || 'N/A'}</td>
+                      <td className="p-4 text-slate-600">{pat.gender || 'Other'}</td>
+                      <td className="p-4 font-mono text-slate-500">{pat.abhaId}</td>
+                      <td className="p-4">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          {pat.currentStatus}
                         </span>
                       </td>
-                      <td className="p-4 text-center font-black text-slate-900">{dept.totalPatientsToday}</td>
                     </tr>
                   ))}
+                  {patientsList.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-500">No registered patients found.</td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 1D: ADMIN ACCOUNT MANAGEMENT & INVITATIONS */}
+        {activeView === 'admins' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">Create Admin Invitation</h3>
+                <p className="text-xs text-slate-500">
+                  Generate a single-use invitation code (valid for 48 hours) to onboard another hospital administrator.
+                </p>
+              </div>
+              <form onSubmit={handleCreateInvitation} className="flex flex-wrap gap-3 items-end">
+                <div className="flex-1 min-w-[240px]">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Restrict to Email (Optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="new.admin@hospital.org (leave blank for any email)"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={inviteLoading}
+                  className="px-5 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold rounded-xl transition disabled:opacity-50"
+                >
+                  {inviteLoading ? 'Generating...' : 'Generate Invitation Code'}
+                </button>
+              </form>
+
+              {generatedInviteCode && (
+                <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl text-xs space-y-1">
+                  <div className="font-bold text-indigo-900">One-Time Admin Invitation Code Generated:</div>
+                  <div className="font-mono text-sm font-black text-indigo-700 select-all">{generatedInviteCode}</div>
+                  <div className="text-[11px] text-indigo-700">Share this code securely with the invited administrator. It can only be used once.</div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+                <h3 className="text-base font-black text-slate-900">Active Administrators ({adminAccounts.length})</h3>
+                <div className="space-y-3">
+                  {adminAccounts.map((adm) => (
+                    <div key={adm._id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 text-xs space-y-1">
+                      <div className="font-extrabold text-slate-900">{adm.firstName} {adm.lastName}</div>
+                      <div className="text-slate-600">{adm.email} • {adm.phone || 'No phone'}</div>
+                      {adm.createdBy && (
+                        <div className="text-[11px] text-slate-500">
+                          Invited by: {adm.createdBy.firstName} {adm.createdBy.lastName} ({adm.createdBy.email})
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+                <h3 className="text-base font-black text-slate-900">Admin Invitations ({adminInvitations.length})</h3>
+                <div className="space-y-3">
+                  {adminInvitations.map((inv) => (
+                    <div key={inv._id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 text-xs flex items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">{inv.codeHint}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            inv.status === 'ACTIVE'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : inv.status === 'USED'
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-red-100 text-red-800'
+                          }`}>
+                            {inv.status}
+                          </span>
+                        </div>
+                        <div className="text-slate-600">
+                          {inv.invitedEmail ? `Restricted to: ${inv.invitedEmail}` : 'Open to any email'}
+                        </div>
+                      </div>
+                      {inv.status === 'ACTIVE' && (
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeInvitation(inv._id)}
+                          className="px-3 py-1.5 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded-xl text-[11px]"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {adminInvitations.length === 0 && (
+                    <div className="text-xs text-slate-500 py-4 text-center">No admin invitations created yet.</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 2: DEPARTMENTAL LOADS & MANAGEMENT */}
+        {activeView === 'departments' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <div className="flex justify-between items-center">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">
+                    {editingDeptId ? 'Edit Department' : 'Create Department'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Manage hospital outpatient departments, codes, and clinical modes (MEDICAL / AYUSH).
+                  </p>
+                </div>
+                {editingDeptId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingDeptId(null);
+                      setDeptForm({ name: '', code: '', clinicalMode: 'MEDICAL', description: '' });
+                    }}
+                    className="text-xs font-bold text-slate-500 hover:text-slate-800"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+
+              {deptBanner && (
+                <div className={`p-3 rounded-xl border text-xs font-bold ${
+                  deptBanner.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}>
+                  {deptBanner.text}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveDepartment} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Department Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={deptForm.name}
+                    onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
+                    placeholder="e.g. Neurology"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Code *</label>
+                  <input
+                    type="text"
+                    required
+                    value={deptForm.code}
+                    onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value.toUpperCase() })}
+                    placeholder="e.g. NEURO"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Clinical Mode *</label>
+                  <select
+                    value={deptForm.clinicalMode}
+                    onChange={(e) => setDeptForm({ ...deptForm, clinicalMode: e.target.value as any })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white"
+                  >
+                    <option value="MEDICAL">MEDICAL</option>
+                    <option value="AYUSH">AYUSH</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Description</label>
+                  <input
+                    type="text"
+                    value={deptForm.description}
+                    onChange={(e) => setDeptForm({ ...deptForm, description: e.target.value })}
+                    placeholder="Optional summary"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={deptSaving}
+                  className="px-4 py-2.5 bg-hospital-700 hover:bg-hospital-800 text-white text-xs font-bold rounded-xl transition disabled:opacity-50"
+                >
+                  {deptSaving ? 'Saving...' : editingDeptId ? 'Update Department' : 'Add Department'}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">Departmental Outpatient Loads</h3>
+                  <p className="text-xs text-slate-500">Live counts and active status across specialized OPD rooms</p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500 font-extrabold uppercase border-b border-slate-200">
+                      <th className="p-4">Department Name</th>
+                      <th className="p-4">Code</th>
+                      <th className="p-4">Mode</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4 text-center">Active Physicians</th>
+                      <th className="p-4 text-center">Current Waiting</th>
+                      <th className="p-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {departments.map((dept) => (
+                      <tr key={dept._id} className="hover:bg-slate-50 transition">
+                        <td className="p-4 font-bold text-slate-900">{dept.name}</td>
+                        <td className="p-4 font-mono text-slate-500">{dept.code}</td>
+                        <td className="p-4 font-bold text-slate-700">{dept.clinicalMode}</td>
+                        <td className="p-4">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            dept.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                          }`}>
+                            {dept.active ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="p-4 text-center font-bold text-hospital-700">{dept.activeDoctors}</td>
+                        <td className="p-4 text-center">
+                          <span className={`px-2.5 py-1 rounded-full font-black text-[11px] ${
+                            dept.waitingCount > 10 ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'
+                          }`}>
+                            {dept.waitingCount}
+                          </span>
+                        </td>
+                        <td className="p-4 text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDeptId(dept._id);
+                              setDeptForm({
+                                name: dept.name,
+                                code: dept.code,
+                                clinicalMode: dept.clinicalMode || 'MEDICAL',
+                                description: dept.description || ''
+                              });
+                            }}
+                            className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg text-[11px]"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDepartmentActive(dept)}
+                            className={`px-3 py-1 font-bold rounded-lg text-[11px] ${
+                              dept.active
+                                ? 'bg-amber-100 hover:bg-amber-200 text-amber-800'
+                                : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            {dept.active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

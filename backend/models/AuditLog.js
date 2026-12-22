@@ -23,7 +23,26 @@ const auditLogSchema = new mongoose.Schema({
       'CONSULTATION_STARTED',
       'CONSULTATION_COMPLETED',
       'USER_LOGIN',
-      'ACCESS_DENIED'
+      'ACCESS_DENIED',
+      'DOCTOR_REGISTRATION_REQUESTED',
+      'DOCTOR_APPROVED',
+      'DOCTOR_REJECTED',
+      'ADMIN_BOOTSTRAP_CREATED',
+      'ADMIN_INVITATION_CREATED',
+      'ADMIN_INVITATION_REVOKED',
+      'ADMIN_CREATED',
+      'QUEUE_SESSION_CREATED',
+      'QUEUE_BOOKED_ONLINE',
+      'QUEUE_BOOKED_COUNTER',
+      'QUEUE_TOKEN_CALLED',
+      'QUEUE_CONSULTATION_STARTED',
+      'QUEUE_CONSULTATION_COMPLETED',
+      'QUEUE_TOKEN_SKIPPED',
+      'QUEUE_TOKEN_CANCELLED',
+      'QUEUE_EMERGENCY_AUTHORIZED',
+      'QUEUE_EMERGENCY_UPDATED',
+      'DEPARTMENT_CREATED',
+      'DEPARTMENT_UPDATED'
     ]
   },
   resource: { type: String, required: true }, // 'ClinicalHistory', 'MedicalDocument', 'Prescription', etc.

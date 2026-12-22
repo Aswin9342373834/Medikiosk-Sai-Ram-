@@ -8,6 +8,7 @@ import { DoctorAISummaryReview } from './components/DoctorAISummaryReview';
 import { DoctorPrescriptionBuilder } from './components/DoctorPrescriptionBuilder';
 import { DoctorPatientTimeline } from './components/DoctorPatientTimeline';
 import { DoctorAssessmentForm } from './components/DoctorAssessmentForm';
+import { DoctorQueuePanel } from '../../components/DoctorQueuePanel';
 import { getSocket } from '../../lib/socket';
 import api from '../../lib/api';
 import { 
@@ -155,6 +156,16 @@ export default function DoctorPortalPage() {
           </div>
         </div>
       </header>
+
+      {/* Smart OP Queue Management Section */}
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6">
+        <DoctorQueuePanel
+          onSelectPatientForConsultation={(pid) => {
+            setSelectedPatientId(pid);
+            fetchQueue();
+          }}
+        />
+      </div>
 
       {/* Main 3-Column Clinical Cockpit */}
       <main className="max-w-7xl w-full mx-auto p-4 sm:p-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">

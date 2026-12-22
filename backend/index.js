@@ -3,9 +3,13 @@ const cors = require('cors');
 const http = require('http');
 const path = require('path');
 const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
 const connectDB = require('./config/db');
+const { JWT_SECRET } = require('./middleware/auth');
+const QueueToken = require('./models/QueueToken');
+const Patient = require('./models/Patient');
 
 // Route imports
 const authRoutes = require('./routes/auth');
@@ -23,6 +27,7 @@ const departmentRoutes = require('./routes/departments');
 const opdRoutes = require('./routes/opd');
 const consentRoutes = require('./routes/consent');
 const pharmacyRoutes = require('./routes/pharmacies');
+const queueRoutes = require('./routes/queue');
 
 const app = express();
 
@@ -107,16 +112,95 @@ const io = new Server(server, {
 // Attach Socket.IO to express app
 app.set('io', io);
 
+// Socket.IO authentication & room authorization
+io.use((socket, next) => {
+  const token =
+    socket.handshake.auth?.token ||
+    (socket.handshake.headers?.authorization?.startsWith('Bearer ')
+      ? socket.handshake.headers.authorization.split(' ')[1]
+      : null);
+  if (token) {
+    try {
+      socket.user = jwt.verify(token, JWT_SECRET);
+    } catch (err) {
+      socket.user = null;
+    }
+  } else {
+    socket.user = null;
+  }
+  next();
+});
+
 // Socket.IO connection handling
 io.on('connection', (socket) => {
   console.log(`[Socket.IO] Client connected: ${socket.id}`);
-  
-  socket.on('join-patient-room', (patientId) => {
+
+  socket.on('join-patient-room', async (patientId) => {
+    if (!patientId) return;
+    if (socket.user) {
+      if (socket.user.role === 'PATIENT') {
+        const pat = await Patient.findOne({ _id: patientId, userId: socket.user.id }).select('_id');
+        if (!pat) return socket.emit('queue-error', { message: 'Unauthorized patient room access' });
+      }
+    }
     socket.join(`patient-${patientId}`);
   });
 
   socket.on('join-doctor-room', (doctorId) => {
+    if (!doctorId) return;
+    if (socket.user && socket.user.role === 'DOCTOR' && String(socket.user.id) !== String(doctorId)) {
+      return socket.emit('queue-error', { message: 'Unauthorized doctor room access' });
+    }
+    if (socket.user && socket.user.role === 'PATIENT') {
+      return socket.emit('queue-error', { message: 'Patients cannot join private doctor rooms' });
+    }
     socket.join(`doctor-${doctorId}`);
+  });
+
+  socket.on('join-queue-session', async ({ doctorId, sessionId } = {}) => {
+    if (!doctorId || !sessionId || !socket.user) {
+      return socket.emit('queue-error', { message: 'Authentication and valid session required' });
+    }
+
+    const roomName = `queue:${doctorId}:${sessionId}`;
+    if (socket.user.role === 'ADMIN') {
+      socket.join(roomName);
+      return socket.emit('queue-joined', { room: roomName });
+    }
+
+    if (socket.user.role === 'DOCTOR') {
+      if (String(socket.user.id) !== String(doctorId)) {
+        return socket.emit('queue-error', { message: 'Doctors can only join their own queue sessions' });
+      }
+      socket.join(roomName);
+      return socket.emit('queue-joined', { room: roomName });
+    }
+
+    if (socket.user.role === 'PATIENT') {
+      const hasToken = await QueueToken.findOne({
+        queueSessionId: sessionId,
+        userId: socket.user.id
+      }).select('_id');
+      if (!hasToken) {
+        return socket.emit('queue-error', { message: 'Unauthorized: You do not have a booking in this queue session' });
+      }
+      socket.join(roomName);
+      return socket.emit('queue-joined', { room: roomName });
+    }
+  });
+
+  socket.on('leave-queue-session', ({ doctorId, sessionId } = {}) => {
+    if (doctorId && sessionId) {
+      socket.leave(`queue:${doctorId}:${sessionId}`);
+    }
+  });
+
+  socket.on('join-admin-queue', () => {
+    if (!socket.user || socket.user.role !== 'ADMIN') {
+      return socket.emit('queue-error', { message: 'Unauthorized: Admin access required' });
+    }
+    socket.join('admin-queue-room');
+    return socket.emit('queue-joined', { room: 'admin-queue-room' });
   });
 
   socket.on('disconnect', () => {
@@ -124,10 +208,7 @@ io.on('connection', (socket) => {
   });
 });
 
-// Database Connection
-if (process.env.NODE_ENV !== 'test') {
-  connectDB();
-}
+// Database Connection (waits for MongoDB before starting server in startServer below)
 
 // API Routes Mounting
 app.use('/api/auth', authRoutes);
@@ -145,14 +226,28 @@ app.use('/api/departments', departmentRoutes);
 app.use('/api/opd', opdRoutes);
 app.use('/api/consent', consentRoutes);
 app.use('/api/pharmacies', pharmacyRoutes);
+app.use('/api/queue', queueRoutes);
 
-// Health check endpoint
+// Health check endpoints (distinguishing server health from database health)
 app.get('/api/health', (req, res) => {
+  const dbStatus = connectDB.getDBStatus();
   res.json({
     success: true,
     status: 'Healthy',
+    server: 'up',
+    database: dbStatus,
     timestamp: new Date().toISOString(),
     service: 'MediKiosk Clinical Intake Backend'
+  });
+});
+
+app.get('/api/health/db', (req, res) => {
+  const dbStatus = connectDB.getDBStatus();
+  res.status(dbStatus.connected ? 200 : 503).json({
+    success: dbStatus.connected,
+    status: dbStatus.connected ? 'Connected' : 'Disconnected',
+    database: dbStatus,
+    timestamp: new Date().toISOString()
   });
 });
 
@@ -166,10 +261,15 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 5000;
-if (process.env.NODE_ENV !== 'test') {
+const startServer = async () => {
+  await connectDB();
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[MediKiosk] Server listening on port ${PORT}`);
   });
+};
+
+if (process.env.NODE_ENV !== 'test') {
+  startServer();
 }
 
 module.exports = { app, server };

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Navbar } from '../../components/Navbar';
+import { PatientQueuePanel } from '../../components/PatientQueuePanel';
 import { useTranslation } from '../../contexts/LanguageContext';
 import { getSocket } from '../../lib/socket';
 import api from '../../lib/api';
@@ -264,6 +265,9 @@ export default function PatientDashboardPage() {
                   </button>
                 </div>
               </div>
+
+              {/* Smart OP Queue Tracking & Online Booking */}
+              <PatientQueuePanel patientId={patient?._id} onBooked={fetchPatientData} />
 
               {/* 2. Health Overview Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

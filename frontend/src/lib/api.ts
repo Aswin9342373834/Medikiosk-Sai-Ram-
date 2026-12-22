@@ -118,6 +118,18 @@ const api = {
     return this.request('/auth/register', { method: 'POST', data: userData });
   },
 
+  async registerDoctor(doctorData: any) {
+    return this.request('/auth/register/doctor', { method: 'POST', data: doctorData });
+  },
+
+  async getAdminSetupStatus() {
+    return this.request('/auth/admin-setup-status');
+  },
+
+  async registerAdmin(adminData: any) {
+    return this.request('/auth/register/admin', { method: 'POST', data: adminData });
+  },
+
   async getMe() {
     return this.request('/auth/me');
   },
@@ -294,6 +306,14 @@ const api = {
     return this.request('/admin/departments');
   },
 
+  async createAdminDepartment(data: { name: string; code: string; clinicalMode: 'MEDICAL' | 'AYUSH'; description?: string; headOfDepartment?: string }) {
+    return this.request('/admin/departments', { method: 'POST', data });
+  },
+
+  async updateAdminDepartment(id: string, data: { name?: string; code?: string; clinicalMode?: 'MEDICAL' | 'AYUSH'; active?: boolean; description?: string; headOfDepartment?: string }) {
+    return this.request(`/admin/departments/${id}`, { method: 'PATCH', data });
+  },
+
   async getAdminKiosks() {
     return this.request('/admin/kiosks');
   },
@@ -304,6 +324,42 @@ const api = {
 
   async getAdminSchemes() {
     return this.request('/admin/schemes');
+  },
+
+  async getDoctorRequests(status?: string) {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request(`/admin/doctor-requests${query}`);
+  },
+
+  async approveDoctorRequest(doctorId: string) {
+    return this.request(`/admin/doctor-requests/${doctorId}/approve`, { method: 'PATCH' });
+  },
+
+  async rejectDoctorRequest(doctorId: string, reason?: string) {
+    return this.request(`/admin/doctor-requests/${doctorId}/reject`, {
+      method: 'PATCH',
+      data: { reason }
+    });
+  },
+
+  async getAdminPatients() {
+    return this.request('/admin/patients');
+  },
+
+  async getAdminAccounts() {
+    return this.request('/admin/admins');
+  },
+
+  async getAdminInvitations() {
+    return this.request('/admin/invitations');
+  },
+
+  async createAdminInvitation(payload?: { invitedEmail?: string; expiresInHours?: number }) {
+    return this.request('/admin/invitations', { method: 'POST', data: payload || {} });
+  },
+
+  async revokeAdminInvitation(id: string) {
+    return this.request(`/admin/invitations/${id}`, { method: 'DELETE' });
   },
 
   // Notifications
@@ -327,6 +383,88 @@ const api = {
 
   async getOpdVisitFhirBundle(visitId: string) {
     return this.request(`/opd/visits/${visitId}/fhir`);
+  },
+
+  // Smart OP Queue Management
+  async getQueueDoctors(department?: string) {
+    const query = department ? `?department=${encodeURIComponent(department)}` : '';
+    return this.request(`/queue/doctors${query}`);
+  },
+
+  async getQueueSessions(params?: { doctorId?: string; departmentId?: string; clinicDate?: string }) {
+    const q = new URLSearchParams();
+    if (params?.doctorId) q.append('doctorId', params.doctorId);
+    if (params?.departmentId) q.append('departmentId', params.departmentId);
+    if (params?.clinicDate) q.append('clinicDate', params.clinicDate);
+    const qs = q.toString();
+    return this.request(`/queue/sessions${qs ? `?${qs}` : ''}`);
+  },
+
+  async createQueueSession(data: any) {
+    return this.request('/queue/sessions', { method: 'POST', data });
+  },
+
+  async bookQueueOnline(data: { sessionId?: string; doctorId?: string; clinicDate?: string; sessionName?: string; opdVisitId?: string; reasonForVisit?: string }) {
+    return this.request('/queue/book/online', { method: 'POST', data });
+  },
+
+  async searchCounterPatients(q?: string) {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+    return this.request(`/queue/counter/patients${qs}`);
+  },
+
+  async bookQueueCounter(data: { patientId: string; sessionId?: string; doctorId?: string; clinicDate?: string; sessionName?: string; reasonForVisit?: string }) {
+    return this.request('/queue/book/counter', { method: 'POST', data });
+  },
+
+  async getMyQueueTokens() {
+    return this.request('/queue/my-tokens');
+  },
+
+  async checkInQueueToken(tokenId: string) {
+    return this.request(`/queue/tokens/${tokenId}/check-in`, { method: 'PATCH' });
+  },
+
+  async cancelQueueToken(tokenId: string) {
+    return this.request(`/queue/tokens/${tokenId}/cancel`, { method: 'PATCH' });
+  },
+
+  async getDoctorQueueSession(params?: { sessionId?: string; clinicDate?: string; sessionName?: string }) {
+    const q = new URLSearchParams();
+    if (params?.sessionId) q.append('sessionId', params.sessionId);
+    if (params?.clinicDate) q.append('clinicDate', params.clinicDate);
+    if (params?.sessionName) q.append('sessionName', params.sessionName);
+    const qs = q.toString();
+    return this.request(`/queue/doctor/session${qs ? `?${qs}` : ''}`);
+  },
+
+  async callNextQueuePatient(data: { sessionId?: string; doctorId?: string; clinicDate?: string; sessionName?: string }) {
+    return this.request('/queue/doctor/call-next', { method: 'POST', data });
+  },
+
+  async startQueueConsultation(tokenId: string) {
+    return this.request(`/queue/tokens/${tokenId}/start-consultation`, { method: 'POST' });
+  },
+
+  async completeQueueConsultation(tokenId: string) {
+    return this.request(`/queue/tokens/${tokenId}/complete-consultation`, { method: 'POST' });
+  },
+
+  async skipQueueToken(tokenId: string, reason?: string) {
+    return this.request(`/queue/tokens/${tokenId}/skip`, { method: 'POST', data: { reason } });
+  },
+
+  async authorizeQueueEmergency(tokenId: string, data: { priorityLevel: 'NORMAL' | 'URGENT' | 'EMERGENCY'; reason: string }) {
+    return this.request(`/queue/tokens/${tokenId}/emergency`, { method: 'POST', data });
+  },
+
+  async getAdminQueueOverview(clinicDate?: string) {
+    const qs = clinicDate ? `?clinicDate=${encodeURIComponent(clinicDate)}` : '';
+    return this.request(`/queue/admin/overview${qs}`);
+  },
+
+  async getAdminQueueAudit() {
+    return this.request('/queue/admin/audit');
   }
 };
 

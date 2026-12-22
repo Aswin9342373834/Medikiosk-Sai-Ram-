@@ -20,11 +20,21 @@ let socket: Socket | null = null;
 
 export const getSocket = (): Socket => {
   if (!socket) {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     socket = io(SOCKET_URL, {
       autoConnect: true,
       reconnectionAttempts: 5,
-      reconnectionDelay: 1000
+      reconnectionDelay: 1000,
+      auth: token ? { token } : undefined
     });
+  } else if (typeof window !== 'undefined') {
+    const token = localStorage.getItem('token');
+    if (token && (!socket.auth || (socket.auth as any).token !== token)) {
+      socket.auth = { token };
+      if (socket.connected) {
+        socket.disconnect().connect();
+      }
+    }
   }
   return socket;
 };
