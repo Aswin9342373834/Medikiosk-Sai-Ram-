@@ -12,6 +12,9 @@ const consultationSchema = new mongoose.Schema({
   
   treatmentPlan: { type: String },
   followUpInstructions: { type: String },
+  followUpDate: { type: Date },
+  opdVisitId: { type: mongoose.Schema.Types.ObjectId, ref: 'OpdVisit' },
+  queueTokenId: { type: mongoose.Schema.Types.ObjectId, ref: 'QueueToken' },
   
   status: { 
     type: String, 

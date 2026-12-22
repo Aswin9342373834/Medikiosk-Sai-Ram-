@@ -27,7 +27,7 @@ const {
   createQueueNotification
 } = require('../services/queueService');
 
-const getTodayDateStr = () => new Date().toISOString().slice(0, 10);
+const getTodayDateStr = () => new Date().toLocaleDateString('en-CA');
 
 const findOrCreateDoctorSession = async ({
   doctorUserId,

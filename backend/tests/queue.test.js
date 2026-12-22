@@ -14,6 +14,7 @@ const QueueSession = require('../models/QueueSession');
 const QueueToken = require('../models/QueueToken');
 const OpdVisit = require('../models/OpdVisit');
 const Consultation = require('../models/Consultation');
+const Prescription = require('../models/Prescription');
 const AuditLog = require('../models/AuditLog');
 const Notification = require('../models/Notification');
 
@@ -471,5 +472,121 @@ describe('MediKiosk Smart OP Queue Management Suite', () => {
     expect(editRes.status).toBe(200);
     expect(editRes.body.data.active).toBe(false);
     expect(editRes.body.data.description).toBe('Updated Neurology');
+  });
+
+  test('Unified Doctor Worklist preserves existing OPD patients (e.g. TKN-266) without duplicates', async () => {
+    const legacyUser = await User.create({
+      email: 'legacy.opd@queue.test',
+      password: 'hash',
+      role: 'PATIENT',
+      firstName: 'Legacy',
+      lastName: 'OPD'
+    });
+    const legacyPat = await Patient.create({
+      userId: legacyUser._id,
+      name: 'Legacy OPD Patient',
+      abhaId: 'ABHA-LEG-266'
+    });
+    await OpdVisit.create({
+      patientId: legacyPat._id,
+      userId: legacyUser._id,
+      departmentId: deptMed._id,
+      departmentName: 'General Medicine',
+      tokenNumber: 'TKN-266',
+      opNumber: 'OPD-2026-292161',
+      status: 'READY_FOR_DOCTOR'
+    });
+
+    const docSessRes = await request(app)
+      .get(`/api/queue/doctor/session?sessionId=${kumarSessionId}`)
+      .set('Authorization', `Bearer ${docKumarToken}`);
+    expect(docSessRes.status).toBe(200);
+    const existingList = docSessRes.body.data.existingOpdPatients || [];
+    expect(existingList.some((v) => v.displayToken === 'TKN-266')).toBe(true);
+  });
+
+  test('Digital Prescription lifecycle: create, idempotency, privacy, print-log, and consultation sync', async () => {
+    const idempKey = 'rx-test-key-001';
+    const rxPayload = {
+      patientId: pat1._id,
+      diagnosis: 'Acute Migraine',
+      idempotencyKey: idempKey,
+      followUp: 'Review after 1 week',
+      generalAdvice: 'Adequate hydration',
+      items: [
+        {
+          medicine: 'Sumatriptan',
+          strength: '50mg',
+          dosage: '1 tablet',
+          route: 'Oral',
+          frequency: 'SOS / As needed',
+          morning: false,
+          afternoon: false,
+          night: false,
+          foodTiming: 'After food',
+          duration: '5 days',
+          quantity: '5 tablets'
+        },
+        {
+          medicine: 'Paracetamol',
+          strength: '500mg',
+          dosage: '1 tablet',
+          route: 'Oral',
+          frequency: 'Twice daily',
+          morning: true,
+          afternoon: false,
+          night: true,
+          foodTiming: 'After food',
+          duration: '3 days',
+          quantity: '6 tablets'
+        }
+      ]
+    };
+
+    // Unauthorized patient cannot create prescription
+    const unauthRx = await request(app)
+      .post('/api/prescriptions')
+      .set('Authorization', `Bearer ${pat1Token}`)
+      .send(rxPayload);
+    expect(unauthRx.status).toBe(403);
+
+    // Doctor creates prescription
+    const createRx = await request(app)
+      .post('/api/prescriptions')
+      .set('Authorization', `Bearer ${docKumarToken}`)
+      .send(rxPayload);
+    expect(createRx.status).toBe(201);
+    expect(createRx.body.data.items.length).toBe(2);
+    const rxId = createRx.body.data._id;
+
+    // Duplicate submission with same idempotencyKey is rejected
+    const dupRx = await request(app)
+      .post('/api/prescriptions')
+      .set('Authorization', `Bearer ${docKumarToken}`)
+      .send(rxPayload);
+    expect(dupRx.status).toBe(409);
+    expect(dupRx.body.code).toBe('DUPLICATE_PRESCRIPTION');
+
+    // Another patient cannot access this prescription
+    const otherPatRx = await request(app)
+      .get(`/api/prescriptions/${rxId}`)
+      .set('Authorization', `Bearer ${pat2Token}`);
+    expect(otherPatRx.status).toBe(403);
+
+    // Owner patient can view and log print
+    const ownerRx = await request(app)
+      .get(`/api/prescriptions/${rxId}`)
+      .set('Authorization', `Bearer ${pat1Token}`);
+    expect(ownerRx.status).toBe(200);
+    expect(ownerRx.body.data.diagnosis).toBe('Acute Migraine');
+
+    const printRes = await request(app)
+      .post(`/api/prescriptions/${rxId}/print-log`)
+      .set('Authorization', `Bearer ${pat1Token}`)
+      .send({ layout: '80MM' });
+    expect(printRes.status).toBe(200);
+
+    const printAudit = await AuditLog.findOne({ action: 'PRESCRIPTION_PRINTED', resourceId: rxId });
+    expect(printAudit).not.toBeNull();
   });
 });

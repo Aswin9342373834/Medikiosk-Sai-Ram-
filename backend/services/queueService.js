@@ -1,5 +1,7 @@
 const QueueSession = require('../models/QueueSession');
 const QueueToken = require('../models/QueueToken');
+const OpdVisit = require('../models/OpdVisit');
+const ClinicalHistory = require('../models/ClinicalHistory');
 const Notification = require('../models/Notification');
 
 const PRIORITY_WEIGHT = {
@@ -42,20 +44,42 @@ const computeQueueSnapshot = async (sessionId) => {
   if (!session) return null;
 
   const allTokens = await QueueToken.find({ queueSessionId: sessionId })
-    .populate('patientId', 'name abhaId uhid gender age contactNumber')
+    .populate('patientId', 'name abhaId uhid opNumber gender age contactNumber basicHealth')
+    .populate('opdVisitId', 'opNumber status visitType')
     .populate('authorizedBy', 'firstName lastName role staffSubRole')
     .sort({ tokenNumber: 1 });
 
+  const tokenPatientIds = allTokens.map((t) => t.patientId?._id || t.patientId).filter(Boolean);
+  const histories = await ClinicalHistory.find({ patientId: { $in: tokenPatientIds } })
+    .select('patientId presentingComplaint')
+    .sort({ createdAt: -1 })
+    .lean();
+  const complaintMap = {};
+  for (const h of histories) {
+    const pid = String(h.patientId);
+    if (!complaintMap[pid]) complaintMap[pid] = h.presentingComplaint;
+  }
+
+  const enrichToken = (t) => {
+    const obj = typeof t.toObject === 'function' ? t.toObject() : t;
+    const pid = String(obj.patientId?._id || obj.patientId || '');
+    return {
+      ...obj,
+      opNumber: obj.opdVisitId?.opNumber || obj.patientId?.opNumber || 'N/A',
+      chiefComplaint: complaintMap[pid] || obj.patientId?.basicHealth?.reasonForVisit || 'OPD Consultation'
+    };
+  };
+
   const inConsultation = allTokens.find((t) => t.status === 'IN_CONSULTATION') || null;
   const called = allTokens.find((t) => t.status === 'CALLED') || null;
-  const currentToken = inConsultation || called || null;
+  const currentToken = inConsultation ? enrichToken(inConsultation) : (called ? enrichToken(called) : null);
 
   const waitingRaw = allTokens.filter((t) => WAITING_STATUSES.includes(t.status));
   const waitingSorted = sortWaitingTokens(waitingRaw);
 
-  const completedTokens = allTokens.filter((t) => t.status === 'COMPLETED');
-  const skippedTokens = allTokens.filter((t) => t.status === 'SKIPPED');
-  const cancelledTokens = allTokens.filter((t) => t.status === 'CANCELLED');
+  const completedTokens = allTokens.filter((t) => t.status === 'COMPLETED').map(enrichToken);
+  const skippedTokens = allTokens.filter((t) => t.status === 'SKIPPED').map(enrichToken);
+  const cancelledTokens = allTokens.filter((t) => t.status === 'CANCELLED').map(enrichToken);
 
   const avgDuration = session.averageConsultationDuration || 10;
   let currentRemainingMinutes = 0;
@@ -67,7 +91,7 @@ const computeQueueSnapshot = async (sessionId) => {
   }
 
   const waitingList = waitingSorted.map((token, idx) => {
-    const obj = token.toObject();
+    const obj = enrichToken(token);
     const position = idx + 1;
     const estimatedWaitingMinutes =
       session.status === 'PAUSED'
@@ -79,6 +103,47 @@ const computeQueueSnapshot = async (sessionId) => {
       estimatedWaitingMinutes
     };
   });
+
+  // Fetch existing unqueued OPD patients (e.g. TKN-266) without duplicating QueueToken patients
+  const tokenVisitIds = allTokens.map((t) => t.opdVisitId?._id || t.opdVisitId).filter(Boolean);
+  const unqueuedVisits = await OpdVisit.find({
+    _id: { $nin: tokenVisitIds },
+    patientId: { $nin: tokenPatientIds },
+    status: { $ne: 'COMPLETED' }
+  })
+    .populate('patientId', 'name abhaId uhid opNumber gender age contactNumber basicHealth')
+    .sort({ createdAt: -1 })
+    .limit(30);
+
+  const opdPatientIds = unqueuedVisits.map((v) => v.patientId?._id).filter(Boolean);
+  const opdHistories = await ClinicalHistory.find({ patientId: { $in: opdPatientIds } })
+    .select('patientId presentingComplaint')
+    .sort({ createdAt: -1 })
+    .lean();
+  const opdComplaintMap = {};
+  for (const h of opdHistories) {
+    const pid = String(h.patientId);
+    if (!opdComplaintMap[pid]) opdComplaintMap[pid] = h.presentingComplaint;
+  }
+
+  const existingOpdPatients = unqueuedVisits
+    .filter((v) => v.patientId)
+    .map((v) => {
+      const pid = String(v.patientId._id);
+      return {
+        _id: v._id,
+        opdVisitId: v._id,
+        patientId: v.patientId,
+        displayToken: v.tokenNumber || 'OPD',
+        opNumber: v.opNumber,
+        departmentName: v.departmentName,
+        bookingSource: 'EXISTING_OPD',
+        priorityLevel: 'NORMAL',
+        status: v.status,
+        chiefComplaint: opdComplaintMap[pid] || v.patientId?.basicHealth?.reasonForVisit || 'General OPD Visit',
+        createdAt: v.createdAt
+      };
+    });
 
   const doctorObj = session.doctorId;
   const doctorDisplayName = doctorObj
@@ -117,6 +182,7 @@ const computeQueueSnapshot = async (sessionId) => {
     completedTokens,
     skippedTokens,
     cancelledTokens,
+    existingOpdPatients,
     counts: {
       totalBooked: allTokens.filter((t) => t.status !== 'CANCELLED').length,
       waiting: waitingList.length,

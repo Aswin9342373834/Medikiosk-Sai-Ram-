@@ -4,6 +4,9 @@ const Consultation = require('../models/Consultation');
 const Patient = require('../models/Patient');
 const Notification = require('../models/Notification');
 const OpdVisit = require('../models/OpdVisit');
+const QueueToken = require('../models/QueueToken');
+const QueueSession = require('../models/QueueSession');
+const { broadcastQueueUpdates } = require('../services/queueService');
 const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
 
 // Start or Update Consultation
@@ -50,12 +53,35 @@ router.post('/start', authenticateUser, requireRole(['DOCTOR']), async (req, res
 // Complete Consultation
 router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, res) => {
   try {
-    const { patientId, clinicalAssessment, clinicalImpression, diagnosis, doctorNotes, treatmentPlan, followUpInstructions } = req.body;
-
-    let consultation = await Consultation.findOne({
+    const {
+      consultationId,
       patientId,
-      status: { $in: ['WAITING', 'IN_PROGRESS'] }
-    });
+      clinicalAssessment,
+      clinicalImpression,
+      diagnosis,
+      doctorNotes,
+      treatmentPlan,
+      followUpInstructions,
+      followUpDate
+    } = req.body;
+
+    if (consultationId) {
+      const existing = await Consultation.findById(consultationId);
+      if (existing && existing.status === 'COMPLETED') {
+        return res.status(409).json({
+          success: false,
+          code: 'ALREADY_COMPLETED',
+          message: 'This consultation has already been completed.'
+        });
+      }
+    }
+
+    let consultation = consultationId
+      ? await Consultation.findById(consultationId)
+      : await Consultation.findOne({
+          patientId,
+          status: { $in: ['WAITING', 'IN_PROGRESS'] }
+        });
 
     if (!consultation) {
       consultation = new Consultation({
@@ -70,6 +96,7 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
     consultation.doctorNotes = doctorNotes;
     consultation.treatmentPlan = treatmentPlan;
     consultation.followUpInstructions = followUpInstructions;
+    if (followUpDate) consultation.followUpDate = new Date(followUpDate);
     consultation.status = 'COMPLETED';
     consultation.completedAt = new Date();
     await consultation.save();
@@ -96,6 +123,39 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
     }
 
     const io = req.app.get('io');
+
+    // Sync active QueueToken if this consultation was started via Smart OP Queue
+    const activeToken = await QueueToken.findOne({
+      patientId,
+      doctorId: req.user.id,
+      status: { $in: ['IN_CONSULTATION', 'CALLED'] }
+    });
+    if (activeToken) {
+      const completedAt = new Date();
+      activeToken.status = 'COMPLETED';
+      activeToken.completedAt = completedAt;
+      activeToken.consultationId = consultation._id;
+      await activeToken.save();
+
+      const session = await QueueSession.findById(activeToken.queueSessionId);
+      if (session) {
+        const durationMins = activeToken.consultationStartedAt
+          ? Math.max(2, Math.round((completedAt.getTime() - new Date(activeToken.consultationStartedAt).getTime()) / 60000))
+          : session.averageConsultationDuration;
+        const newCompleted = (session.completedCount || 0) + 1;
+        const newTotal = (session.totalDurationMinutes || 0) + durationMins;
+        session.completedCount = newCompleted;
+        session.totalDurationMinutes = newTotal;
+        session.averageConsultationDuration = Math.max(3, Math.round(newTotal / newCompleted));
+        if (String(session.currentServingTokenId) === String(activeToken._id)) {
+          session.currentServingToken = null;
+          session.currentServingTokenId = null;
+        }
+        await session.save();
+      }
+      await broadcastQueueUpdates(io, activeToken.queueSessionId);
+    }
+
     if (io) {
       io.emit('consultation-completed', { patientId, consultationId: consultation._id });
       io.emit('patient-update', { id: patientId, status: 'Completed' });

@@ -20,6 +20,7 @@ interface DoctorQueuePanelProps {
 
 export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueuePanelProps) {
   const [snapshot, setSnapshot] = useState<any>(null);
+  const [clinicDate, setClinicDate] = useState<string>(() => new Date().toLocaleDateString('en-CA'));
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -31,7 +32,7 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
 
   const fetchDoctorQueue = useCallback(async () => {
     try {
-      const res = await api.getDoctorQueueSession();
+      const res = await api.getDoctorQueueSession({ clinicDate });
       if (res.success) {
         setSnapshot(res.data);
       }
@@ -40,7 +41,7 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [clinicDate]);
 
   useEffect(() => {
     fetchDoctorQueue();
@@ -132,12 +133,12 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
     }
   };
 
-  const handleSkip = async (token: any) => {
+  const handleSkip = async (token: any, reasonText = 'Patient absent when called') => {
     setActionLoading(true);
     setError('');
     setBanner('');
     try {
-      await api.skipQueueToken(token._id, 'Patient absent when called');
+      await api.skipQueueToken(token._id, reasonText);
       setBanner(`Marked ${token.displayToken} as skipped/absent.`);
       await fetchDoctorQueue();
     } catch (err: any) {
@@ -181,7 +182,15 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
 
   if (!snapshot) return null;
 
-  const { session, currentToken, waitingList = [], counts = {}, completedTokens = [], skippedTokens = [] } = snapshot;
+  const {
+    session,
+    currentToken,
+    waitingList = [],
+    existingOpdPatients = [],
+    counts = {},
+    completedTokens = [],
+    skippedTokens = []
+  } = snapshot;
 
   return (
     <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-5">
@@ -192,7 +201,14 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
             {session.departmentName} • {session.clinicDate} ({session.sessionStart}–{session.sessionEnd}) • Prefix: <strong>{session.tokenPrefix}</strong>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={clinicDate}
+            onChange={(e) => setClinicDate(e.target.value)}
+            aria-label="Queue Session Date"
+            className="px-3 py-1.5 border border-slate-300 rounded-xl text-xs bg-white"
+          />
           <button
             type="button"
             onClick={fetchDoctorQueue}
@@ -367,10 +383,14 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 flex items-center gap-2">
+                    <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
                       <span>Pos #{w.position}</span>
                       <span>•</span>
                       <span>{w.bookingSource}</span>
+                      <span>•</span>
+                      <span>OP: {w.opNumber || 'N/A'}</span>
+                      <span>•</span>
+                      <span>{w.chiefComplaint}</span>
                       <span>•</span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3 h-3" /> ~{w.estimatedWaitingMinutes}m
@@ -378,7 +398,15 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleStartConsultation(w)}
+                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold rounded-xl"
+                  >
+                    Start Consult
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -393,7 +421,15 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                   <button
                     type="button"
                     disabled={actionLoading}
-                    onClick={() => handleSkip(w)}
+                    onClick={() => handleSkip(w, 'Patient absent')}
+                    className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-xl"
+                  >
+                    Absent
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleSkip(w, 'Skipped by doctor')}
                     className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold rounded-xl"
                   >
                     Skip
@@ -404,6 +440,43 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
           </div>
         )}
       </div>
+
+      {/* Existing OPD Registered Patients (Preserved & Unified) */}
+      {existingOpdPatients.length > 0 && (
+        <div className="space-y-2 pt-2 border-t border-slate-100">
+          <h3 className="text-xs font-black uppercase tracking-wider text-slate-500">
+            Existing Clinical OPD Worklist ({existingOpdPatients.length})
+          </h3>
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+            {existingOpdPatients.map((opd: any) => (
+              <div key={opd._id} className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60">
+                <div className="flex items-center gap-3">
+                  <span className="px-2.5 py-1 rounded-xl bg-slate-200 text-slate-800 font-black text-xs">
+                    {opd.displayToken}
+                  </span>
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">
+                      {opd.patientId?.name || 'Patient'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      EXISTING OPD • {opd.departmentName} • OP: {opd.opNumber} • {opd.chiefComplaint} • Status: {opd.status}
+                    </div>
+                  </div>
+                </div>
+                {onSelectPatientForConsultation && opd.patientId?._id && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPatientForConsultation(opd.patientId._id)}
+                    className="px-3 py-1.5 bg-hospital-700 hover:bg-hospital-800 text-white text-[11px] font-bold rounded-xl"
+                  >
+                    Open Clinical Dossier
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

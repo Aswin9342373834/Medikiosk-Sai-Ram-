@@ -4,6 +4,8 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import api from '../../../lib/api';
+import { getSocket } from '../../../lib/socket';
+import { PrescriptionPrintModal } from '../../../components/PrescriptionPrintModal';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { LanguageSwitcher } from '../../../components/LanguageSwitcher';
 import {
@@ -31,6 +33,8 @@ export default function PatientPrescriptionsPage() {
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [patient, setPatient] = useState<any>(null);
+  const [printRx, setPrintRx] = useState<any | null>(null);
+  const [liveBanner, setLiveBanner] = useState<string>('');
 
   // Pharmacy Locator State
   const [locatorOpen, setLocatorOpen] = useState<boolean>(false);
@@ -82,17 +86,58 @@ export default function PatientPrescriptionsPage() {
     fetchPrescriptions();
   }, []);
 
+  useEffect(() => {
+    if (!patient?._id) return;
+    const socket = getSocket();
+
+    const joinRoom = () => {
+      socket.emit('join-patient-room', patient._id);
+    };
+    const onConnect = () => {
+      joinRoom();
+      fetchPrescriptions();
+    };
+    const onRxIssued = (payload: any) => {
+      setLiveBanner(`New digital prescription received from ${payload?.doctorName || 'your doctor'}!`);
+      fetchPrescriptions();
+    };
+    const onNotification = (payload: any) => {
+      if (payload?.type === 'Prescription') {
+        fetchPrescriptions();
+      }
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('prescription-issued', onRxIssued);
+    socket.on('notification', onNotification);
+    if (socket.connected) {
+      joinRoom();
+    }
+
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('prescription-issued', onRxIssued);
+      socket.off('notification', onNotification);
+    };
+  }, [patient?._id]);
+
   // Normalize medicine items across different prescription formats (items vs medications)
   const getPrescriptionItems = (rx: any) => {
     const rawItems = rx.items || rx.medications || [];
     return rawItems.map((item: any) => ({
       name: item.medicine || item.name || item.medicineName || 'Medicine',
+      strength: item.strength || '',
       dosage: item.dosage || item.strength || 'Not specified',
       form: item.dosageForm || item.form || 'Tablet',
       frequency: item.frequency || 'Not specified',
+      schedule: (item.morning || item.afternoon || item.night)
+        ? `${item.morning ? '1' : '0'}-${item.afternoon ? '1' : '0'}-${item.night ? '1' : '0'}`
+        : '',
       duration: item.duration || 'Not specified',
+      quantity: item.quantity || '',
       route: item.route || 'Oral',
-      instructions: item.instructions || 'After food'
+      instructions: item.foodTiming || item.instructions || 'After food',
+      specialInstructions: item.specialInstructions || ''
     }));
   };
 
@@ -247,6 +292,15 @@ export default function PatientPrescriptionsPage() {
           </div>
         </div>
 
+        {liveBanner && (
+          <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-2xl text-xs font-bold flex items-center justify-between gap-2">
+            <span>{liveBanner}</span>
+            <button type="button" onClick={() => setLiveBanner('')} className="text-emerald-700 hover:underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Prescriptions List */}
         {loading ? (
           <div className="p-12 text-center text-xs text-slate-500 font-bold flex flex-col items-center gap-2">
@@ -310,14 +364,24 @@ export default function PatientPrescriptionsPage() {
                         </span>
                       </div>
 
-                      {/* Primary "Find All Medicines Nearby" Button */}
-                      <button
-                        onClick={() => handleFindAllNearby(rx)}
-                        className="px-3.5 py-2 bg-[#1e40af] hover:bg-blue-800 text-white font-bold text-xs rounded-xl transition flex items-center gap-2 shadow-sm"
-                      >
-                        <MapPin className="w-4 h-4 text-amber-300" />
-                        <span>{t('prescriptions.findAllNearby') || 'Find All Medicines Nearby'}</span>
-                      </button>
+                      {/* Action Buttons: View/Print & Find Nearby */}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPrintRx(rx)}
+                          className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition flex items-center gap-1.5"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>View / Print / Download</span>
+                        </button>
+                        <button
+                          onClick={() => handleFindAllNearby(rx)}
+                          className="px-3.5 py-2 bg-[#1e40af] hover:bg-blue-800 text-white font-bold text-xs rounded-xl transition flex items-center gap-2 shadow-sm"
+                        >
+                          <MapPin className="w-4 h-4 text-amber-300" />
+                          <span>{t('prescriptions.findAllNearby') || 'Find All Medicines Nearby'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -334,8 +398,13 @@ export default function PatientPrescriptionsPage() {
                       {items.map((m: any, idx: number) => (
                         <div key={idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap justify-between items-center gap-3 hover:border-blue-300 transition">
                           <div className="space-y-1 max-w-lg">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <strong className="text-sm font-black text-slate-900">{m.name}</strong>
+                              {m.strength && (
+                                <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-800">
+                                  {m.strength}
+                                </span>
+                              )}
                               <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-slate-200 text-slate-700">
                                 {m.dosage}
                               </span>
@@ -346,11 +415,13 @@ export default function PatientPrescriptionsPage() {
                             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 font-medium">
                               <span><strong>Route:</strong> {m.route}</span>
                               <span><strong>Frequency:</strong> {m.frequency}</span>
+                              {m.schedule && <span><strong>M-A-N:</strong> {m.schedule}</span>}
                               <span><strong>Duration:</strong> {m.duration}</span>
+                              {m.quantity && <span><strong>Qty:</strong> {m.quantity}</span>}
                             </div>
                             {m.instructions && (
                               <p className="text-xs text-slate-500 italic">
-                                <strong>Instructions:</strong> {m.instructions}
+                                <strong>Instructions:</strong> {m.instructions}{m.specialInstructions ? ` • ${m.specialInstructions}` : ''}
                               </p>
                             )}
                           </div>
@@ -767,6 +838,13 @@ export default function PatientPrescriptionsPage() {
         </div>
       )}
 
+      {printRx && (
+        <PrescriptionPrintModal
+          prescription={printRx}
+          patient={patient}
+          onClose={() => setPrintRx(null)}
+        />
+      )}
     </div>
   );
 }

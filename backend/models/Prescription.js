@@ -1,29 +1,55 @@
 const mongoose = require('mongoose');
 
+const prescriptionItemSchema = new mongoose.Schema({
+  medicine: { type: String, required: true, trim: true },
+  strength: { type: String, default: '', trim: true },
+  dosage: { type: String, required: true, trim: true },
+  route: { type: String, default: 'Oral', trim: true },
+  frequency: { type: String, required: true, trim: true },
+  morning: { type: Boolean, default: false },
+  afternoon: { type: Boolean, default: false },
+  night: { type: Boolean, default: false },
+  foodTiming: { type: String, default: 'After food', trim: true },
+  duration: { type: String, required: true, trim: true },
+  quantity: { type: String, default: '', trim: true },
+  specialInstructions: { type: String, default: '', trim: true },
+  instructions: { type: String, default: 'After food', trim: true }
+}, { _id: false });
+
 const prescriptionSchema = new mongoose.Schema({
   consultationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Consultation' },
+  opdVisitId: { type: mongoose.Schema.Types.ObjectId, ref: 'OpdVisit' },
+  queueTokenId: { type: mongoose.Schema.Types.ObjectId, ref: 'QueueToken' },
   patientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient', required: true },
   doctorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  diagnosis: { type: String },
-  
-  items: [{
-    medicine: { type: String, required: true },
-    dosage: { type: String, required: true }, // e.g. 500mg
-    frequency: { type: String, required: true }, // e.g. 1-0-1 or Twice daily
-    duration: { type: String, required: true }, // e.g. 5 days
-    route: { type: String, default: 'Oral' }, // Oral, Topical, IV, etc.
-    instructions: { type: String, default: 'After food' } // Before food, After food
-  }],
-  
-  followUp: { type: String }, // e.g. 'After 1 week'
-  generalAdvice: { type: String },
+
+  doctorName: { type: String, default: '' },
+  doctorQualification: { type: String, default: '' },
+  departmentName: { type: String, default: 'General Medicine' },
+  hospitalName: { type: String, default: 'All India Institute of Medical Sciences (AIIMS)' },
+  opNumber: { type: String, default: '' },
+  tokenNumber: { type: String, default: '' },
+
+  diagnosis: { type: String, default: '' },
+  items: { type: [prescriptionItemSchema], required: true },
+  followUp: { type: String, default: '' },
+  generalAdvice: { type: String, default: '' },
   date: { type: Date, default: Date.now },
-  status: { type: String, default: 'Active' },
+  status: { type: String, enum: ['Draft', 'Active', 'Completed', 'Cancelled'], default: 'Active' },
+  idempotencyKey: { type: String },
+
   digitalSignature: {
     status: { type: String, default: 'Doctor Confirmed (PKI DSC Integration-Ready)' },
     documentHash: { type: String },
     signedAt: { type: Date, default: Date.now }
   }
 }, { timestamps: true });
+
+prescriptionSchema.index({ patientId: 1, date: -1 });
+prescriptionSchema.index({ doctorId: 1, date: -1 });
+prescriptionSchema.index(
+  { idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 module.exports = mongoose.model('Prescription', prescriptionSchema);

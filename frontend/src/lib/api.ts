@@ -269,6 +269,10 @@ const api = {
     return this.request(`/prescriptions/${id}`);
   },
 
+  async logPrescriptionPrint(id: string, layout: '80MM' | 'A4') {
+    return this.request(`/prescriptions/${id}/print-log`, { method: 'POST', data: { layout } });
+  },
+
   async getNearbyPharmacies(params: {
     latitude: number;
     longitude: number;

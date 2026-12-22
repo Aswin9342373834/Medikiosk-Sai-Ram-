@@ -15,12 +15,18 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
 }) => {
   const [diagnosis, setDiagnosis] = useState('');
   const [assessment, setAssessment] = useState('');
+  const [treatmentPlan, setTreatmentPlan] = useState('');
+  const [followUpDate, setFollowUpDate] = useState('');
   const [doctorNotes, setDoctorNotes] = useState('');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const handleComplete = async () => {
+    setError('');
+    setSuccessMsg('');
     if (!diagnosis.trim()) {
-      alert('Please enter a clinical diagnosis or assessment summary.');
+      setError('Please enter a clinical diagnosis or assessment summary.');
       return;
     }
 
@@ -28,16 +34,19 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
     try {
       await api.completeConsultation({
         patientId,
-        diagnosis,
-        clinicalAssessment: assessment,
-        doctorNotes,
-        treatmentPlan: 'Standard OPD management prescribed',
-        followUpInstructions: 'Follow-up as noted in prescription'
+        diagnosis: diagnosis.trim(),
+        clinicalAssessment: assessment.trim(),
+        doctorNotes: doctorNotes.trim(),
+        treatmentPlan: treatmentPlan.trim() || 'Standard OPD management prescribed',
+        followUpDate: followUpDate || undefined,
+        followUpInstructions: followUpDate
+          ? `Follow-up scheduled for ${followUpDate}`
+          : 'Follow-up as noted in prescription'
       });
-      alert('Consultation marked completed successfully! Status transmitted to patient.');
+      setSuccessMsg('Consultation completed and synchronized with OP Queue.');
       onConsultationCompleted();
     } catch (err: any) {
-      alert(err.message || 'Failed to complete consultation');
+      setError(err.message || 'Failed to complete consultation');
     } finally {
       setLoading(false);
     }
@@ -52,6 +61,17 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
         </h3>
         <span className="text-[10px] text-slate-400 font-semibold">Physician Authority</span>
       </div>
+
+      {error && (
+        <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 text-xs font-medium rounded-xl">
+          {error}
+        </div>
+      )}
+      {successMsg && (
+        <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
+          {successMsg}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -69,13 +89,38 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
 
         <div>
           <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-            Clinical Assessment Summary
+            Clinical Observations
           </label>
           <input
             type="text"
-            placeholder="e.g. Mild cardiac ischemia, hemodynamically stable"
+            placeholder="e.g. Hemodynamically stable, mild tenderness"
             value={assessment}
             onChange={(e) => setAssessment(e.target.value)}
+            className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:border-hospital-500 outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+            Treatment Plan
+          </label>
+          <input
+            type="text"
+            placeholder="e.g. Oral medication & lifestyle modification"
+            value={treatmentPlan}
+            onChange={(e) => setTreatmentPlan(e.target.value)}
+            className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:border-hospital-500 outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+            Follow-up Date
+          </label>
+          <input
+            type="date"
+            value={followUpDate}
+            onChange={(e) => setFollowUpDate(e.target.value)}
             className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:border-hospital-500 outline-none"
           />
         </div>
@@ -83,11 +128,11 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
 
       <div>
         <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-          Confidential Physician Examination Notes
+          Consultation &amp; Examination Notes
         </label>
         <textarea
           rows={3}
-          placeholder="Enter detailed clinical findings, heart sounds, chest auscultation, or differential diagnoses..."
+          placeholder="Enter detailed clinical findings, vitals interpretation, or differential diagnoses..."
           value={doctorNotes}
           onChange={(e) => setDoctorNotes(e.target.value)}
           className="w-full p-3 bg-white border border-slate-300 rounded-xl text-sm focus:border-hospital-500 outline-none"
@@ -98,7 +143,7 @@ export const DoctorAssessmentForm: React.FC<DoctorAssessmentFormProps> = ({
         type="button"
         disabled={loading}
         onClick={handleComplete}
-        className="w-full py-3 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl shadow-md transition flex items-center justify-center gap-2"
+        className="w-full py-3 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50"
       >
         <CheckCircle2 className="w-5 h-5" />
         <span>{loading ? 'Completing Consultation...' : 'Complete Consultation & Update Record'}</span>

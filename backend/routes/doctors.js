@@ -9,6 +9,7 @@ const Investigation = require('../models/Investigation');
 const OpdVisit = require('../models/OpdVisit');
 const Consent = require('../models/Consent');
 const Doctor = require('../models/Doctor');
+const QueueToken = require('../models/QueueToken');
 const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
 
 // Doctor Patient Queue
@@ -71,7 +72,54 @@ router.get('/queue', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (
       return new Date(b.submittedAt) - new Date(a.submittedAt);
     });
 
-    res.json({ success: true, data: queue });
+    // Also include active QueueToken patients assigned to this doctor who haven't submitted ClinicalHistory yet
+    const historyPatientSet = new Set(patientIds.map((id) => id.toString()));
+    const activeTokens = await QueueToken.find({
+      doctorId: req.user.id,
+      status: { $in: ['BOOKED', 'CHECKED_IN', 'CALLED', 'IN_CONSULTATION'] }
+    })
+      .populate('patientId')
+      .populate('opdVisitId')
+      .sort({ tokenNumber: 1 });
+
+    const tokenOnlyEntries = [];
+    for (const tok of activeTokens) {
+      const p = tok.patientId;
+      if (!p || historyPatientSet.has(p._id.toString())) continue;
+      historyPatientSet.add(p._id.toString());
+      tokenOnlyEntries.push({
+        id: tok._id,
+        queueTokenId: tok._id,
+        patientId: p._id,
+        name: p.name || 'Unknown Patient',
+        patientName: p.name || 'Unknown Patient',
+        age: p.age || 45,
+        gender: p.gender || 'Not specified',
+        abhaId: p.abhaId || 'N/A',
+        preferredLanguage: p.preferredLanguage || 'English',
+        department: tok.departmentName || p.department || 'General Medicine',
+        clinicalMode: tok.opdVisitId?.clinicalMode || 'MEDICAL',
+        token: tok.displayToken,
+        tokenNumber: tok.displayToken,
+        opNumber: tok.opdVisitId?.opNumber || p.opNumber || '',
+        complaint: p.basicHealth?.reasonForVisit || `${tok.bookingSource} OP Queue Booking`,
+        aiSummary: null,
+        aiStatus: 'Pending',
+        status: tok.status,
+        priority: tok.priorityLevel === 'EMERGENCY' || tok.priorityLevel === 'URGENT' ? 'URGENT' : 'NORMAL',
+        redFlags: [],
+        doctorAttentionItems: [],
+        submittedAt: tok.createdAt
+      });
+    }
+
+    const unifiedQueue = [...queue, ...tokenOnlyEntries].sort((a, b) => {
+      if (a.priority === 'URGENT' && b.priority !== 'URGENT') return -1;
+      if (b.priority === 'URGENT' && a.priority !== 'URGENT') return 1;
+      return new Date(b.submittedAt) - new Date(a.submittedAt);
+    });
+
+    res.json({ success: true, data: unifiedQueue });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

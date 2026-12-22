@@ -20,7 +20,7 @@ export function AdminQueuePanel() {
   const [patients, setPatients] = useState<any[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<any>(null);
   const [selectedDoctorUserId, setSelectedDoctorUserId] = useState<string>('');
-  const [clinicDate, setClinicDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [clinicDate, setClinicDate] = useState<string>(() => new Date().toLocaleDateString('en-CA'));
   const [reason, setReason] = useState<string>('');
   const [receipt, setReceipt] = useState<any>(null);
   const [error, setError] = useState<string>('');

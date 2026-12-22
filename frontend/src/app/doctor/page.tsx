@@ -22,6 +22,7 @@ export default function DoctorPortalPage() {
   const [patientDetails, setPatientDetails] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
+  const [isAuthorized, setIsAuthorized] = useState<boolean>(false);
 
   // 1. Fetch Waiting Queue
   const fetchQueue = async () => {
@@ -70,6 +71,7 @@ export default function DoctorPortalPage() {
           else router.push('/patient');
           return;
         }
+        setIsAuthorized(true);
       } catch (e) {
         router.push('/login');
         return;
@@ -158,14 +160,16 @@ export default function DoctorPortalPage() {
       </header>
 
       {/* Smart OP Queue Management Section */}
-      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6">
-        <DoctorQueuePanel
-          onSelectPatientForConsultation={(pid) => {
-            setSelectedPatientId(pid);
-            fetchQueue();
-          }}
-        />
-      </div>
+      {isAuthorized && (
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6">
+          <DoctorQueuePanel
+            onSelectPatientForConsultation={(pid) => {
+              setSelectedPatientId(pid);
+              fetchQueue();
+            }}
+          />
+        </div>
+      )}
 
       {/* Main 3-Column Clinical Cockpit */}
       <main className="max-w-7xl w-full mx-auto p-4 sm:p-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -248,7 +252,7 @@ export default function DoctorPortalPage() {
 
         {/* COLUMN 2: CLINICAL HISTORY, AI DRAFT, & ASSESSMENT (5 cols) */}
         <section className="lg:col-span-5 space-y-6">
-          {loadingDetails ? (
+          {loadingDetails && !patientDetails?.patient ? (
             <div className="bg-white rounded-2xl p-12 text-center text-slate-400 text-sm">
               Loading Patient Dossier...
             </div>
@@ -318,11 +322,37 @@ export default function DoctorPortalPage() {
                 <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs text-slate-600">
                   <div>
                     <span className="font-bold text-slate-500">Chief Complaint: </span>
-                    <span className="font-semibold text-slate-900">{patientDetails.history?.presentingComplaint || 'General OPD'}</span>
+                    <span className="font-semibold text-slate-900">
+                      {patientDetails.history?.presentingComplaint || patientDetails.patient.basicHealth?.reasonForVisit || 'General OPD'}
+                    </span>
                   </div>
                   <div>
                     <span className="font-bold text-slate-500">Government Scheme: </span>
                     <span className="font-semibold text-green-700">{patientDetails.patient.governmentScheme?.schemeName || 'PM-JAY'}</span>
+                  </div>
+                </div>
+
+                {/* Vitals, Allergies & Existing Medications */}
+                <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="font-bold text-slate-500 block">Vitals</span>
+                    <span className="text-slate-800 font-semibold">
+                      BP: {patientDetails.patient.vitals?.bp || '120/80'} • SpO2: {patientDetails.patient.vitals?.spo2 || '99%'} • Temp: {patientDetails.patient.vitals?.temp || '98.4 F'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-red-50/50 rounded-xl border border-red-200">
+                    <span className="font-bold text-red-700 block">Allergies</span>
+                    <span className="text-slate-800 font-semibold">
+                      {(patientDetails.patient.basicHealth?.allergies || []).length > 0
+                        ? patientDetails.patient.basicHealth.allergies.join(', ')
+                        : 'No known allergies'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="font-bold text-slate-500 block">Existing Medications</span>
+                    <span className="text-slate-800 font-semibold">
+                      {patientDetails.patient.basicHealth?.currentMedications || 'None reported'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -371,8 +401,29 @@ export default function DoctorPortalPage() {
               {/* Electronic Prescription Writer */}
               <DoctorPrescriptionBuilder
                 patientId={selectedPatientId}
+                patient={patientDetails?.patient}
+                opdVisitId={patientDetails?.opdVisit?._id}
                 onPrescriptionCreated={() => fetchPatientDetails(selectedPatientId)}
               />
+
+              {/* Previous Prescriptions & Consultations */}
+              {(patientDetails?.prescriptions?.length > 0 || patientDetails?.consultations?.length > 0) && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-sm text-xs">
+                  <h4 className="font-extrabold uppercase tracking-wider text-slate-700">
+                    Previous Prescriptions ({patientDetails.prescriptions?.length || 0}) &amp; Consultations ({patientDetails.consultations?.length || 0})
+                  </h4>
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {(patientDetails.prescriptions || []).map((rx: any) => (
+                      <div key={rx._id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                        <div className="font-bold text-slate-900">{rx.diagnosis || 'OPD Prescription'}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {new Date(rx.date || rx.createdAt).toLocaleDateString()} • {(rx.items || []).length} medicine(s)
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </section>

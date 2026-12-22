@@ -30,7 +30,7 @@ export function PatientQueuePanel({ patientId, onBooked }: PatientQueuePanelProp
 
   const [selectedDept, setSelectedDept] = useState<string>('');
   const [selectedDoctorUserId, setSelectedDoctorUserId] = useState<string>('');
-  const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toLocaleDateString('en-CA'));
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [reasonForVisit, setReasonForVisit] = useState<string>('');
 
