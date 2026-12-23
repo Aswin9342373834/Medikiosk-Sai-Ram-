@@ -10,11 +10,11 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 5000
       - key: CLIENT_URL
         value: https://medikiosk-mauve-tau.vercel.app
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: ADMIN_BOOTSTRAP_SECRET
+        sync: false

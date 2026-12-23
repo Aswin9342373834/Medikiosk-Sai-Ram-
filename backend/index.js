@@ -56,7 +56,7 @@ const corsOptions = {
       return callback(null, true);
     }
     // Allow any localhost / 127.0.0.1 port in local development
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
       return callback(null, true);
     }
     // Allow Vercel preview and production deployments
@@ -106,7 +106,8 @@ app.use('/uploads', (req, res) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: '*',
+    origin: corsOptions.origin,
+    credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']
   }
 });
