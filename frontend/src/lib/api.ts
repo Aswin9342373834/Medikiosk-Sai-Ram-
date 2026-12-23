@@ -1,5 +1,20 @@
 import axios from 'axios';
 
+export const AUTH_CHANGE_EVENT = 'medikiosk-auth-change';
+const VALID_AUTH_ROLES = new Set(['PATIENT', 'DOCTOR', 'ADMIN']);
+
+const parseJwtPayload = (token: string): Record<string, any> | null => {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+};
+
 const getBaseUrl = (): string => {
   const envUrl = process.env.NEXT_PUBLIC_API_URL;
   if (envUrl && envUrl.trim() !== '') {
@@ -104,12 +119,68 @@ const api = {
     }
   },
 
+  // Session helpers
+  setSession(token: string, user: any) {
+    if (typeof window === 'undefined' || !token || !user) return;
+    localStorage.setItem('token', token);
+    localStorage.setItem('user', JSON.stringify(user));
+    window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+  },
+
+  clearSession() {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+  },
+
+  getSession(): { token: string; user: any } | null {
+    if (typeof window === 'undefined') return null;
+    const token = localStorage.getItem('token');
+    const userStr = localStorage.getItem('user');
+    if (!token || !userStr) return null;
+
+    try {
+      const parsedUser = JSON.parse(userStr);
+      if (!parsedUser || typeof parsedUser !== 'object') return null;
+
+      const role = String(parsedUser.role || '').toUpperCase();
+      if (!VALID_AUTH_ROLES.has(role)) return null;
+      if (!parsedUser.id && !parsedUser._id && !parsedUser.email) return null;
+
+      if (
+        parsedUser.status === 'PENDING' ||
+        parsedUser.status === 'REJECTED' ||
+        (role === 'DOCTOR' &&
+          (parsedUser.doctor?.approvalStatus === 'PENDING' ||
+            parsedUser.doctor?.approvalStatus === 'REJECTED'))
+      ) {
+        return null;
+      }
+
+      const jwtPayload = parseJwtPayload(token);
+      if (jwtPayload) {
+        if (typeof jwtPayload.exp === 'number' && jwtPayload.exp * 1000 <= Date.now()) {
+          this.clearSession();
+          return null;
+        }
+        if (jwtPayload.role && String(jwtPayload.role).toUpperCase() !== role) {
+          this.clearSession();
+          return null;
+        }
+      }
+
+      return { token, user: parsedUser };
+    } catch {
+      return null;
+    }
+  },
+
   // Auth
   async login(credentials: { email: string; password: string }) {
     const data = await this.request('/auth/login', { method: 'POST', data: credentials });
-    if (data.token && typeof window !== 'undefined') {
-      localStorage.setItem('token', data.token);
-      localStorage.setItem('user', JSON.stringify(data.user));
+    if (data.token && data.user) {
+      this.setSession(data.token, data.user);
     }
     return data;
   },
@@ -135,9 +206,8 @@ const api = {
   },
 
   logout() {
+    this.clearSession();
     if (typeof window !== 'undefined') {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
       window.location.href = '/login';
     }
   },
@@ -190,6 +260,10 @@ const api = {
     return this.request('/patients/profile');
   },
 
+  async updatePatientProfile(data: any) {
+    return this.request('/patients/profile', { method: 'PUT', data });
+  },
+
   async submitClinicalHistory(historyData: any) {
     return this.request('/clinical-history/submit-history', { method: 'POST', data: historyData });
   },
@@ -225,12 +299,43 @@ const api = {
     return this.request('/documents/my-documents');
   },
 
+  async getMyDocumentStatus() {
+    return this.request('/documents/my-status');
+  },
+
   async getPatientDocuments(patientId: string) {
     return this.request(`/documents/patient/${patientId}`);
   },
 
   async getDocument(docId: string) {
     return this.request(`/documents/${docId}`);
+  },
+
+  async deleteDocument(docId: string) {
+    return this.request(`/documents/${docId}`, { method: 'DELETE' });
+  },
+
+  async fetchDocumentBlob(docId: string): Promise<{ blob: Blob; url: string; contentType: string }> {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const response = await axios.get(`${API_BASE_URL}/documents/${docId}/file`, {
+      responseType: 'blob',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    const contentType = response.headers['content-type'] || response.data?.type || 'application/octet-stream';
+    const blob = new Blob([response.data], { type: contentType });
+    return { blob, url: URL.createObjectURL(blob), contentType };
+  },
+
+  async fetchDocumentPreview(docId: string, page = 1): Promise<{ blob: Blob; url: string; contentType: string; totalPages: number }> {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const response = await axios.get(`${API_BASE_URL}/documents/${docId}/preview?page=${page}`, {
+      responseType: 'blob',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    const contentType = response.headers['content-type'] || response.data?.type || 'image/png';
+    const totalPages = Number(response.headers['x-total-pages']) || 1;
+    const blob = new Blob([response.data], { type: contentType });
+    return { blob, url: URL.createObjectURL(blob), contentType, totalPages };
   },
 
   async updateDocumentVisibility(docId: string, visibility: 'Released' | 'Private') {
@@ -240,7 +345,18 @@ const api = {
     });
   },
 
-  async updateExtractedData(docId: string, updateData: { ocrText?: string; extractedData?: any; documentType?: string }) {
+  async updateExtractedData(
+    docId: string,
+    updateData: {
+      ocrText?: string;
+      extractedData?: any;
+      extractedPatientDetails?: any;
+      documentType?: string;
+      action?: 'SAVE_CORRECTIONS' | 'CONFIRM_VERIFICATION' | 'REJECT' | 'REQUEST_REUPLOAD';
+      reason?: string;
+      releaseToPatient?: boolean;
+    }
+  ) {
     return this.request(`/documents/${docId}/extracted-data`, {
       method: 'PATCH',
       data: updateData
@@ -248,12 +364,37 @@ const api = {
   },
 
   // Doctor Portal
+  async getDoctorProfile() {
+    return this.request('/doctors/me');
+  },
+
+  async updateDoctorSchedule(data: { isAvailable?: boolean; roomNumber?: string; opdSchedule?: any }) {
+    return this.request('/doctors/me/schedule', { method: 'PATCH', data });
+  },
+
   async getDoctorQueue() {
     return this.request('/doctors/queue');
   },
 
   async getDoctorPatientDetails(patientId: string) {
     return this.request(`/doctors/patient-details/${patientId}`);
+  },
+
+  // Investigations & Consultations
+  async getPatientInvestigations(patientId: string) {
+    return this.request(`/investigations/patient/${patientId}`);
+  },
+
+  async orderInvestigation(data: { patientId: string; testName: string; category?: string; notes?: string }) {
+    return this.request('/investigations', { method: 'POST', data });
+  },
+
+  async updateInvestigation(id: string, data: { result?: string; referenceRange?: string; unit?: string; status?: string }) {
+    return this.request(`/investigations/${id}`, { method: 'PATCH', data });
+  },
+
+  async getPatientConsultations(patientId: string) {
+    return this.request(`/consultations/patient/${patientId}`);
   },
 
   // Prescriptions & Consultations
@@ -348,6 +489,22 @@ const api = {
 
   async getAdminPatients() {
     return this.request('/admin/patients');
+  },
+
+  async getAdminUsers(params?: { q?: string; role?: string }) {
+    const query = new URLSearchParams();
+    if (params?.q) query.append('q', params.q);
+    if (params?.role) query.append('role', params.role);
+    const qs = query.toString();
+    return this.request(`/admin/users${qs ? `?${qs}` : ''}`);
+  },
+
+  async updateUserStatus(userId: string, status: 'ACTIVE' | 'INACTIVE') {
+    return this.request(`/admin/users/${userId}/status`, { method: 'PATCH', data: { status } });
+  },
+
+  async assignDoctorDepartment(doctorId: string, data: { departmentId?: string; roomNumber?: string; isAvailable?: boolean; opdSchedule?: any }) {
+    return this.request(`/admin/doctors/${doctorId}/assign`, { method: 'PATCH', data });
   },
 
   async getAdminAccounts() {
@@ -469,6 +626,115 @@ const api = {
 
   async getAdminQueueAudit() {
     return this.request('/queue/admin/audit');
+  },
+
+  async nextQueuePatient(data?: { sessionId?: string; clinicDate?: string; sessionName?: string; autoStart?: boolean }) {
+    return this.request('/queue/doctor/next-patient', { method: 'POST', data: data || {} });
+  },
+
+  async returnLaterQueueToken(tokenId: string, reason?: string) {
+    return this.request(`/queue/tokens/${tokenId}/return-later`, { method: 'POST', data: { reason } });
+  },
+
+  async markAbsentQueueToken(tokenId: string, reason?: string) {
+    return this.request(`/queue/tokens/${tokenId}/absent`, { method: 'POST', data: { reason } });
+  },
+
+  // Clinical Examination Reports & Official PDFs
+  async getPatientClinicalReports(patientId: string) {
+    return this.request(`/clinical-reports/patient/${patientId}`);
+  },
+
+  async getDoctorActiveClinicalReport(patientId: string, opdVisitId?: string, queueTokenId?: string) {
+    const q = new URLSearchParams();
+    if (opdVisitId) q.append('opdVisitId', opdVisitId);
+    if (queueTokenId) q.append('queueTokenId', queueTokenId);
+    const qs = q.toString();
+    return this.request(`/clinical-reports/doctor/active/${patientId}${qs ? `?${qs}` : ''}`);
+  },
+
+  async getVisitClinicalReport(visitId: string) {
+    return this.request(`/clinical-reports/visit/${visitId}`);
+  },
+
+  async saveClinicalReportDraft(data: any) {
+    return this.request('/clinical-reports/draft', { method: 'POST', data });
+  },
+
+  async updateClinicalReportDraft(id: string, data: any) {
+    return this.request(`/clinical-reports/${id}/draft`, { method: 'PATCH', data });
+  },
+
+  async finalizeClinicalReport(id: string, data?: any) {
+    return this.request(`/clinical-reports/${id}/finalize`, { method: 'POST', data: data || {} });
+  },
+
+  async downloadClinicalReportPdf(id: string): Promise<{ blob: Blob; url: string }> {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const response = await axios.get(`${API_BASE_URL}/clinical-reports/${id}/pdf`, {
+      responseType: 'blob',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    const blob = new Blob([response.data], { type: 'application/pdf' });
+    return { blob, url: URL.createObjectURL(blob) };
+  },
+
+  // Draft & Finalized Digital Prescriptions + PDFs
+  async getDoctorPrescriptionDraft(patientId: string, opdVisitId?: string) {
+    const qs = opdVisitId ? `?opdVisitId=${encodeURIComponent(opdVisitId)}` : '';
+    return this.request(`/prescriptions/doctor/draft/${patientId}${qs}`);
+  },
+
+  async savePrescriptionDraft(data: any) {
+    return this.request('/prescriptions/draft', { method: 'POST', data });
+  },
+
+  async updatePrescriptionDraft(id: string, data: any) {
+    return this.request(`/prescriptions/${id}/draft`, { method: 'PATCH', data });
+  },
+
+  async finalizePrescription(id: string, data?: any) {
+    return this.request(`/prescriptions/${id}/finalize`, { method: 'POST', data: data || {} });
+  },
+
+  async downloadPrescriptionPdf(id: string, format: 'A4' | '80MM' = 'A4'): Promise<{ blob: Blob; url: string }> {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const response = await axios.get(`${API_BASE_URL}/prescriptions/${id}/pdf?format=${format}`, {
+      responseType: 'blob',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    const blob = new Blob([response.data], { type: 'application/pdf' });
+    return { blob, url: URL.createObjectURL(blob) };
+  },
+
+  // Complete Patient Visit Dossier
+  async getOpdVisitFull(visitId: string) {
+    return this.request(`/opd/visits/${visitId}/full`);
+  },
+
+  // Patient Identity QR & Hospital Entrance Check-In
+  async getHospitalEntryQr() {
+    return this.request('/qr/hospital-entry');
+  },
+
+  async generatePatientQr(ttlMinutes?: number) {
+    return this.request('/qr/patient/generate', { method: 'POST', data: { ttlMinutes } });
+  },
+
+  async getPatientQrStatus() {
+    return this.request('/qr/patient/status');
+  },
+
+  async revokePatientQr(patientId?: string) {
+    return this.request('/qr/patient/revoke', { method: 'POST', data: patientId ? { patientId } : {} });
+  },
+
+  async verifyScanQr(qrPayload: string) {
+    return this.request('/qr/verify-scan', { method: 'POST', data: { qrPayload } });
+  },
+
+  async qrCheckIn(data: { tokenId?: string; qrPayload?: string; patientId?: string }) {
+    return this.request('/qr/checkin', { method: 'POST', data });
   }
 };
 

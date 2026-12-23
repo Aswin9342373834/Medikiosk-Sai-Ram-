@@ -114,6 +114,10 @@ export function PatientQueuePanel({ patientId, onBooked }: PatientQueuePanelProp
     socket.on('disconnect', onDisconnect);
     socket.on('queue-personal-update', onPersonalUpdate);
     socket.on('queue-session-update', onSessionUpdate);
+    socket.on('patient-checked-in', onSessionUpdate);
+    socket.on('queue-token-called', onSessionUpdate);
+    socket.on('queue-updated', onSessionUpdate);
+    socket.on('consultation-completed', onSessionUpdate);
 
     if (socket.connected) {
       joinRooms();
@@ -124,6 +128,10 @@ export function PatientQueuePanel({ patientId, onBooked }: PatientQueuePanelProp
       socket.off('disconnect', onDisconnect);
       socket.off('queue-personal-update', onPersonalUpdate);
       socket.off('queue-session-update', onSessionUpdate);
+      socket.off('patient-checked-in', onSessionUpdate);
+      socket.off('queue-token-called', onSessionUpdate);
+      socket.off('queue-updated', onSessionUpdate);
+      socket.off('consultation-completed', onSessionUpdate);
     };
   }, [patientId, tokens.length, fetchTokensAndCatalog]);
 
@@ -168,7 +176,7 @@ export function PatientQueuePanel({ patientId, onBooked }: PatientQueuePanelProp
     setActionLoading(tokenId);
     setError('');
     try {
-      await api.checkInQueueToken(tokenId);
+      await api.qrCheckIn({ tokenId });
       await fetchTokensAndCatalog();
     } catch (err: any) {
       setError(err.message || 'Check-in failed.');
@@ -330,7 +338,7 @@ export function PatientQueuePanel({ patientId, onBooked }: PatientQueuePanelProp
                         onClick={() => handleCheckIn(tok._id)}
                         className="px-4 py-2 bg-hospital-700 hover:bg-hospital-800 text-white text-xs font-bold rounded-xl transition disabled:opacity-50"
                       >
-                        Check In at Clinic
+                        Hospital QR Check-In
                       </button>
                     )}
                     <button

@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const { app } = require('../index');
+const ollamaService = require('../services/ollamaService');
 
 const User = require('../models/User');
 const Patient = require('../models/Patient');
@@ -377,31 +378,60 @@ describe('MediKiosk Authoritative & Validated Test Suite', () => {
     expect(res.body.data.length).toBeGreaterThan(0);
   });
 
-  // 13. Clinical History Submission & AI Safety / Red Flag
+  // 13. Clinical History Submission & AI Safety / Red Flag (Mocked Ollama service for deterministic unit testing)
   test('17. Patient A submits clinical history with acute chest pain red flag', async () => {
-    const res = await request(app)
-      .post('/api/clinical-history/submit-history')
-      .set('Authorization', `Bearer ${patientAToken}`)
-      .send({
+    const aiSpy = jest.spyOn(ollamaService, 'generateClinicalSummary').mockResolvedValueOnce({
+      success: true,
+      aiStatus: 'Completed',
+      summary: {
         presentingComplaint: 'Severe acute chest pain radiating to jaw and left arm',
-        chiefComplaint: 'Chest Pain',
         historyOfPresentIllness: 'Sudden onset substernal constriction for 2 hours.',
-        onset: '2 hours ago',
-        duration: 'Constant',
-        severity: 'Severe (8/10)',
         pastMedicalHistory: ['Hypertension'],
+        pastSurgicalHistory: [],
+        medications: [],
         allergies: ['Penicillin'],
-        ayushMode: false,
-        consentGiven: true
-      });
-    expect(res.status).toBe(201);
-    expect(res.body.success).toBe(true);
-    expect(res.body.data.redFlags).toBeDefined();
-    expect(res.body.data.redFlags.length).toBeGreaterThan(0);
+        familyHistory: '',
+        personalHistory: '',
+        socialHistory: '',
+        reviewOfSystems: [],
+        investigations: [],
+        documentFindings: [],
+        redFlags: ['Potential severe acute chest pain'],
+        potentialClinicalAttentionItems: ['Potential severe acute chest pain'],
+        doctorAttentionItems: ['Potential Clinical Attention Item: Potential severe acute chest pain'],
+        missingInformation: ['Detailed physician clinical examination pending'],
+        doctorReviewNotice: 'REQUIRES DOCTOR REVIEW'
+      }
+    });
 
-    // Verify OPD visit advanced to READY_FOR_DOCTOR
-    const visitCheck = await OpdVisit.findById(createdVisitId);
-    expect(visitCheck.status).toBe('READY_FOR_DOCTOR');
+    try {
+      const res = await request(app)
+        .post('/api/clinical-history/submit-history')
+        .set('Authorization', `Bearer ${patientAToken}`)
+        .send({
+          presentingComplaint: 'Severe acute chest pain radiating to jaw and left arm',
+          chiefComplaint: 'Chest Pain',
+          historyOfPresentIllness: 'Sudden onset substernal constriction for 2 hours.',
+          onset: '2 hours ago',
+          duration: 'Constant',
+          severity: 'Severe (8/10)',
+          pastMedicalHistory: ['Hypertension'],
+          allergies: ['Penicillin'],
+          ayushMode: false,
+          consentGiven: true
+        });
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(aiSpy).toHaveBeenCalledTimes(1);
+      expect(res.body.data.redFlags).toBeDefined();
+      expect(res.body.data.redFlags.length).toBeGreaterThan(0);
+
+      // Verify OPD visit advanced to READY_FOR_DOCTOR
+      const visitCheck = await OpdVisit.findById(createdVisitId);
+      expect(visitCheck.status).toBe('READY_FOR_DOCTOR');
+    } finally {
+      aiSpy.mockRestore();
+    }
   });
 
   // 14. Document Upload & Mandatory Privacy Default

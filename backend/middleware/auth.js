@@ -1,6 +1,12 @@
 const jwt = require('jsonwebtoken');
 const AuditLog = require('../models/AuditLog');
 const User = require('../models/User');
+const QueueToken = require('../models/QueueToken');
+const OpdVisit = require('../models/OpdVisit');
+const Consultation = require('../models/Consultation');
+const Prescription = require('../models/Prescription');
+const Investigation = require('../models/Investigation');
+const ClinicalReport = require('../models/ClinicalReport');
 require('dotenv').config();
 
 const JWT_SECRET = process.env.JWT_SECRET || 'medikiosk_super_secret_jwt_key_2026';
@@ -30,6 +36,13 @@ const authenticateUser = async (req, res, next) => {
         success: false,
         code: 'DOCTOR_REJECTED',
         message: 'Your doctor registration request was rejected by the administrator.'
+      });
+    }
+    if (dbUser.status === 'INACTIVE') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: 'Your account has been deactivated by the administrator.'
       });
     }
     req.user = {
@@ -106,11 +119,47 @@ const isCounterStaffAuthorized = (user) => {
   return false;
 };
 
+/**
+ * Checks whether a doctor is authorized to access a specific patient's records.
+ * Returns true if the doctor has a clinical relationship with the patient OR
+ * if the patient is in the unassigned open OPD pool without another exclusive doctor.
+ */
+const isDoctorAuthorizedForPatient = async (doctorUserId, patientId) => {
+  if (!doctorUserId || !patientId) return false;
+
+  const [linkedToken, linkedVisit, linkedConsult, linkedRx, linkedInv, linkedReport] = await Promise.all([
+    QueueToken.exists({ patientId, doctorId: doctorUserId }),
+    OpdVisit.exists({ patientId, doctorId: doctorUserId }),
+    Consultation.exists({ patientId, doctorId: doctorUserId }),
+    Prescription.exists({ patientId, doctorId: doctorUserId }),
+    Investigation.exists({ patientId, doctorId: doctorUserId }),
+    ClinicalReport.exists({ patientId, doctorId: doctorUserId })
+  ]);
+
+  if (linkedToken || linkedVisit || linkedConsult || linkedRx || linkedInv || linkedReport) {
+    return true;
+  }
+
+  // If the patient has explicit assignments ONLY to other doctor(s), block cross-doctor access
+  const [otherToken, otherVisit, otherConsult] = await Promise.all([
+    QueueToken.exists({ patientId, doctorId: { $exists: true, $ne: null } }),
+    OpdVisit.exists({ patientId, doctorId: { $exists: true, $ne: null } }),
+    Consultation.exists({ patientId, doctorId: { $exists: true, $ne: null } })
+  ]);
+
+  if (otherToken || otherVisit || otherConsult) {
+    return false;
+  }
+
+  return true;
+};
+
 module.exports = {
   JWT_SECRET,
   authenticateUser,
   requireRole,
   createAuditLog,
   isClinicalTriageAuthorized,
-  isCounterStaffAuthorized
+  isCounterStaffAuthorized,
+  isDoctorAuthorizedForPatient
 };

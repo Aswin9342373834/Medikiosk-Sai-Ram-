@@ -8,7 +8,7 @@ const ClinicalHistory = require('../models/ClinicalHistory');
 const Prescription = require('../models/Prescription');
 const Consultation = require('../models/Consultation');
 const { createOpConsultFhirBundle } = require('../services/fhirService');
-const { authenticateUser, requireRole } = require('../middleware/auth');
+const { authenticateUser, requireRole, createAuditLog, isDoctorAuthorizedForPatient } = require('../middleware/auth');
 
 // Get profile of logged in patient
 router.get('/profile', authenticateUser, requireRole(['PATIENT']), async (req, res) => {
@@ -24,18 +24,49 @@ router.get('/profile', authenticateUser, requireRole(['PATIENT']), async (req, r
 // Update patient profile
 router.put('/profile', authenticateUser, requireRole(['PATIENT']), async (req, res) => {
   try {
-    const updates = req.body;
-    // Don't allow changing userId or abhaId directly
-    delete updates.userId;
-    delete updates.abhaId;
+    const allowedFields = [
+      'name',
+      'age',
+      'dateOfBirth',
+      'gender',
+      'bloodGroup',
+      'contactNumber',
+      'address',
+      'preferredLanguage',
+      'emergencyContact',
+      'addressDetails',
+      'basicHealth',
+      'insuranceDetails'
+    ];
+    const updates = {};
+    for (const key of allowedFields) {
+      if (req.body[key] !== undefined) {
+        updates[key] = req.body[key];
+      }
+    }
 
     const patient = await Patient.findOneAndUpdate(
       { userId: req.user.id },
       { $set: updates },
-      { new: true }
+      { new: true, runValidators: true }
     );
     if (!patient) return res.status(404).json({ success: false, message: 'Patient profile not found' });
-    res.json({ success: true, data: patient });
+
+    const userUpdates = {};
+    if (updates.contactNumber) userUpdates.phone = updates.contactNumber;
+    if (updates.name) {
+      const parts = String(updates.name).trim().split(/\s+/).filter(Boolean);
+      if (parts.length > 0) {
+        userUpdates.firstName = parts[0];
+        userUpdates.lastName = parts.slice(1).join(' ') || '-';
+      }
+    }
+    if (Object.keys(userUpdates).length > 0) {
+      await User.findByIdAndUpdate(req.user.id, { $set: userUpdates });
+    }
+
+    await createAuditLog(req.user.id, 'PATIENT', 'PATIENT_PROFILE_UPDATED', 'Patient', patient._id);
+    res.json({ success: true, message: 'Profile updated successfully.', data: patient });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -60,6 +91,13 @@ router.get('/:id', authenticateUser, async (req, res) => {
     if (req.user.role === 'PATIENT' && patient.userId.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Unauthorized: You cannot access another patient profile' });
     }
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, patient._id);
+      if (!authorized) {
+        await createAuditLog(req.user.id, 'DOCTOR', 'ACCESS_DENIED', 'Patient', patient._id, 'Failure', 'Cross-doctor patient access denied');
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient is assigned to another clinician.' });
+      }
+    }
 
     res.json({ success: true, data: patient });
   } catch (error) {
@@ -75,6 +113,12 @@ router.get('/:id/fhir-bundle', authenticateUser, async (req, res) => {
 
     if (req.user.role === 'PATIENT' && patient.userId.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Unauthorized: You cannot access another patient profile' });
+    }
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, patient._id);
+      if (!authorized) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient is assigned to another clinician.' });
+      }
     }
 
     const opdVisit = await OpdVisit.findOne({ patientId: patient._id }).sort({ createdAt: -1 });
@@ -247,10 +291,10 @@ router.post('/op-register', async (req, res) => {
       hospital: patient.hospital
     });
 
-    // Socket notification
+    // Scoped Socket notification (never broadcast PII globally)
     const io = req.app.get('io');
     if (io) {
-      io.emit('new-patient', {
+      const payload = {
         id: patient._id,
         visitId: opdVisit._id,
         patientId: patient._id,
@@ -263,7 +307,10 @@ router.post('/op-register', async (req, res) => {
         status: patient.currentStatus,
         priority: 'NORMAL',
         submittedAt: new Date()
-      });
+      };
+      io.to('doctors-room').emit('new-patient', payload);
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'OPD_REGISTERED', visitId: opdVisit._id });
+      io.to(`patient-${patient._id}`).emit('opd-visit-created', payload);
     }
 
     res.status(201).json({

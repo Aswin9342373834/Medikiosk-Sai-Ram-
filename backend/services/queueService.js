@@ -32,6 +32,12 @@ const sortWaitingTokens = (tokens) => {
     const wA = PRIORITY_WEIGHT[a.priorityLevel] || 1;
     const wB = PRIORITY_WEIGHT[b.priorityLevel] || 1;
     if (wA !== wB) return wB - wA;
+    const defA = a.deferredCount || 0;
+    const defB = b.deferredCount || 0;
+    if (defA !== defB) return defA - defB;
+    if (defA > 0 && a.lastDeferredAt && b.lastDeferredAt) {
+      return new Date(a.lastDeferredAt) - new Date(b.lastDeferredAt);
+    }
     return a.tokenNumber - b.tokenNumber;
   });
 };
@@ -78,7 +84,7 @@ const computeQueueSnapshot = async (sessionId) => {
   const waitingSorted = sortWaitingTokens(waitingRaw);
 
   const completedTokens = allTokens.filter((t) => t.status === 'COMPLETED').map(enrichToken);
-  const skippedTokens = allTokens.filter((t) => t.status === 'SKIPPED').map(enrichToken);
+  const skippedTokens = allTokens.filter((t) => ['SKIPPED', 'ABSENT'].includes(t.status)).map(enrichToken);
   const cancelledTokens = allTokens.filter((t) => t.status === 'CANCELLED').map(enrichToken);
 
   const avgDuration = session.averageConsultationDuration || 10;
@@ -104,12 +110,18 @@ const computeQueueSnapshot = async (sessionId) => {
     };
   });
 
-  // Fetch existing unqueued OPD patients (e.g. TKN-266) without duplicating QueueToken patients
+  // Fetch existing unqueued OPD patients (e.g. TKN-266) assigned to this doctor or unassigned pool without duplicating QueueToken patients
   const tokenVisitIds = allTokens.map((t) => t.opdVisitId?._id || t.opdVisitId).filter(Boolean);
+  const sessDoctorId = session.doctorId?._id || session.doctorId;
   const unqueuedVisits = await OpdVisit.find({
     _id: { $nin: tokenVisitIds },
     patientId: { $nin: tokenPatientIds },
-    status: { $ne: 'COMPLETED' }
+    status: { $ne: 'COMPLETED' },
+    $or: [
+      { doctorId: sessDoctorId },
+      { doctorId: null },
+      { doctorId: { $exists: false } }
+    ]
   })
     .populate('patientId', 'name abhaId uhid opNumber gender age contactNumber basicHealth')
     .sort({ createdAt: -1 })
@@ -304,6 +316,7 @@ const broadcastQueueUpdates = async (io, sessionId) => {
 
   // Privacy-safe room broadcast (no patient names/phones/records)
   io.to(roomName).emit('queue-session-update', snapshot.publicSummary);
+  io.to(roomName).emit('queue-updated', snapshot.publicSummary);
 
   // Doctor room update
   io.to(`doctor-${docId}`).emit('queue-doctor-update', {
@@ -311,9 +324,20 @@ const broadcastQueueUpdates = async (io, sessionId) => {
     counts: snapshot.counts,
     currentServingToken: snapshot.publicSummary.currentServingToken
   });
+  io.to(`doctor-${docId}`).emit('queue-updated', {
+    sessionId,
+    counts: snapshot.counts,
+    currentServingToken: snapshot.publicSummary.currentServingToken
+  });
 
   // Admin room update
   io.to('admin-queue-room').emit('queue-admin-update', {
+    sessionId,
+    clinicDate: snapshot.session.clinicDate,
+    counts: snapshot.counts,
+    currentServingToken: snapshot.publicSummary.currentServingToken
+  });
+  io.to('admin-queue-room').emit('queue-updated', {
     sessionId,
     clinicDate: snapshot.session.clinicDate,
     counts: snapshot.counts,

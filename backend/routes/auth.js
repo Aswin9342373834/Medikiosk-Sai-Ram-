@@ -482,6 +482,14 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, code: 'INVALID_CREDENTIALS', message: 'Email or password is incorrect.' });
     }
 
+    if (user.status === 'INACTIVE') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: 'Your account has been deactivated by the hospital administrator.'
+      });
+    }
+
     let patientProfile = null;
     let doctorProfile = null;
 

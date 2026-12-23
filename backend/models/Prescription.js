@@ -34,8 +34,12 @@ const prescriptionSchema = new mongoose.Schema({
   items: { type: [prescriptionItemSchema], required: true },
   followUp: { type: String, default: '' },
   generalAdvice: { type: String, default: '' },
+  followUpDate: { type: Date, default: null },
+  clinicalReportId: { type: mongoose.Schema.Types.ObjectId, ref: 'ClinicalReport', default: null },
   date: { type: Date, default: Date.now },
-  status: { type: String, enum: ['Draft', 'Active', 'Completed', 'Cancelled'], default: 'Active' },
+  finalizedAt: { type: Date, default: null },
+  finalizedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  status: { type: String, enum: ['Draft', 'DRAFT', 'Active', 'FINALIZED', 'Completed', 'Cancelled'], default: 'Active' },
   idempotencyKey: { type: String },
 
   digitalSignature: {

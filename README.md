@@ -1,6 +1,6 @@
-# MediKiosk
+# MediKiosk (Medikiosk-Sai-Ram-)
 
-AI Clinical History & Medical Document Intake Platform
+AI Clinical History, Smart OPD Queue, Digital Prescription & Medical Document Intake Platform
 
 > **Target Environment**: High-Volume Government Hospital Outpatient Departments (OPDs), District Hospitals, Medical Colleges, and Community Health Centers.
 
@@ -150,11 +150,13 @@ For departments categorized under traditional Indian medicine (**Ayurveda**, **S
 
 ## 13. Technology Stack
 
-- **Frontend**: Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Lucide Icons.
-- **Backend**: Node.js, Express.js (REST API), Socket.IO (Real-time live queue).
-- **Database**: MongoDB with Mongoose ODM.
-- **Authentication**: Stateless JSON Web Tokens (JWT) with bcrypt password hashing.
-- **AI & OCR**: Ollama (`deepseek-r1:8b`), `tesseract.js`, `pdf-parse`.
+- **Frontend**: Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Lucide Icons, Leaflet.
+- **Backend**: Node.js, Express.js (REST API), Socket.IO (Real-time live queue & notifications).
+- **Database**: MongoDB / MongoDB Atlas with Mongoose ODM.
+- **Authentication**: Stateless JSON Web Tokens (JWT) with bcrypt password hashing and role-based access control.
+- **AI & OCR**: Ollama (`deepseek-r1:8b` with deterministic fallback), `tesseract.js`, `pdf-parse`.
+- **Documents & QR**: `pdfkit` (A4 & 80mm thermal prescription/report PDFs), `qrcode` (opaque patient identity & hospital entry QR tokens).
+- **Mobile**: Flutter client (`mobile/`) with QR scanner, patient, doctor, and admin modules.
 - **Health Standards**: HL7 FHIR R4, NRCES/ABDM OPConsultRecord specification.
 
 ---
@@ -196,8 +198,8 @@ For departments categorized under traditional Indian medicine (**Ayurveda**, **S
 
 ### Step 1: Clone the Repository
 ```bash
-git clone https://github.com/Aswin9342373834/Medikiosk.git
-cd Medikiosk
+git clone https://github.com/Aswin9342373834/Medikiosk-Sai-Ram-.git
+cd Medikiosk-Sai-Ram-
 ```
 
 ### Step 2: Install Dependencies
@@ -276,25 +278,26 @@ The following demo accounts are available in development:
 
 ## 20. Testing
 
-### Run Backend Automated Tests (73/73 PASS)
+### Run Backend Automated Tests (129 passed, 0 failed, 2 skipped)
 ```bash
 cd backend
-npm test
+npx jest --runInBand
 ```
-Validates authentication, registration, RBAC, clinicalMode enforcement, OPD state machine, document privacy, side-by-side OCR verification, and multilingual dictionaries.
+Runs sequentially against `medikiosk_test` (`mongodb://127.0.0.1:27017/medikiosk_test`) without touching production `medikiosk`. Validates authentication, RBAC, clinicalMode enforcement, OPD queue state machine, digital prescription lifecycle & idempotency, draft/finalized clinical reports & PDF generation, opaque QR check-in/dossier flows, pharmacy workflows, and multilingual dictionaries.
 
-### Run Frontend Typecheck and Lint
+> Note: `tests/api.test.js` mocks `ollamaService.generateClinicalSummary` for deterministic unit testing. To run real local Ollama connectivity tests separately:
+> ```bash
+> RUN_OLLAMA_INTEGRATION=true npx jest tests/ollama.integration.test.js
+> ```
+
+### Run Frontend Typecheck, Lint, and Production Build
 ```bash
 cd frontend
 npx tsc --noEmit
 npm run lint
-```
-
-### Run Frontend Production Build
-```bash
-cd frontend
 npm run build
 ```
+Verified passing (`tsc --noEmit` exit `0`, `next lint` exit `0` with warnings only, `next build` exit `0` across 27 static routes and dynamic `/patient/visits`).
 
 ---
 

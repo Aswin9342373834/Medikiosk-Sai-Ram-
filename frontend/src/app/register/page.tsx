@@ -160,8 +160,7 @@ export default function RegisterPage() {
 
       if (res.success) {
         if (res.token && res.user && typeof window !== 'undefined') {
-          localStorage.setItem('token', res.token);
-          localStorage.setItem('user', JSON.stringify(res.user));
+          api.setSession(res.token, res.user);
           setSuccessMessage('Patient account created! Redirecting to your patient portal...');
           setTimeout(() => {
             router.push('/patient');
@@ -309,8 +308,7 @@ export default function RegisterPage() {
 
       if (res.success) {
         if (res.token && res.user && typeof window !== 'undefined') {
-          localStorage.setItem('token', res.token);
-          localStorage.setItem('user', JSON.stringify(res.user));
+          api.setSession(res.token, res.user);
           setSuccessMessage('Administrator account created! Redirecting to Admin Command Center...');
           setTimeout(() => {
             router.push('/admin');

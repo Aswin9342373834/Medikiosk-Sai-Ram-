@@ -17,6 +17,12 @@ const doctorSchema = new mongoose.Schema({
   reviewedAt: { type: Date },
   rejectionReason: { type: String },
   isAvailable: { type: Boolean, default: true },
+  opdSchedule: {
+    days: { type: [String], default: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] },
+    startTime: { type: String, default: '09:00' },
+    endTime: { type: String, default: '13:00' },
+    slotCapacity: { type: Number, default: 30 }
+  },
   activeConsultationsCount: { type: Number, default: 0 },
   completedConsultationsToday: { type: Number, default: 0 }
 }, { timestamps: true });

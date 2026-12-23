@@ -7,7 +7,7 @@ const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
 const connectDB = require('./config/db');
-const { JWT_SECRET } = require('./middleware/auth');
+const { JWT_SECRET, isDoctorAuthorizedForPatient } = require('./middleware/auth');
 const QueueToken = require('./models/QueueToken');
 const Patient = require('./models/Patient');
 
@@ -28,6 +28,8 @@ const opdRoutes = require('./routes/opd');
 const consentRoutes = require('./routes/consent');
 const pharmacyRoutes = require('./routes/pharmacies');
 const queueRoutes = require('./routes/queue');
+const clinicalReportsRoutes = require('./routes/clinicalReports');
+const qrRoutes = require('./routes/qr');
 
 const app = express();
 
@@ -136,25 +138,43 @@ io.on('connection', (socket) => {
   console.log(`[Socket.IO] Client connected: ${socket.id}`);
 
   socket.on('join-patient-room', async (patientId) => {
-    if (!patientId) return;
-    if (socket.user) {
-      if (socket.user.role === 'PATIENT') {
-        const pat = await Patient.findOne({ _id: patientId, userId: socket.user.id }).select('_id');
-        if (!pat) return socket.emit('queue-error', { message: 'Unauthorized patient room access' });
-      }
+    if (!patientId || !socket.user) {
+      return socket.emit('queue-error', { message: 'Authentication required to join patient room' });
+    }
+    if (socket.user.role === 'PATIENT') {
+      const pat = await Patient.findOne({ _id: patientId, userId: socket.user.id }).select('_id');
+      if (!pat) return socket.emit('queue-error', { message: 'Unauthorized patient room access' });
+    } else if (socket.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(socket.user.id, patientId);
+      if (!authorized) return socket.emit('queue-error', { message: 'Unauthorized doctor access to patient room' });
+    } else if (socket.user.role !== 'ADMIN') {
+      return socket.emit('queue-error', { message: 'Unauthorized role for patient room' });
     }
     socket.join(`patient-${patientId}`);
+    socket.emit('room-joined', { room: `patient-${patientId}` });
   });
 
   socket.on('join-doctor-room', (doctorId) => {
-    if (!doctorId) return;
-    if (socket.user && socket.user.role === 'DOCTOR' && String(socket.user.id) !== String(doctorId)) {
-      return socket.emit('queue-error', { message: 'Unauthorized doctor room access' });
+    if (!doctorId || !socket.user) {
+      return socket.emit('queue-error', { message: 'Authentication required to join doctor room' });
     }
-    if (socket.user && socket.user.role === 'PATIENT') {
+    if (socket.user.role === 'PATIENT') {
       return socket.emit('queue-error', { message: 'Patients cannot join private doctor rooms' });
     }
+    if (socket.user.role === 'DOCTOR' && String(socket.user.id) !== String(doctorId)) {
+      return socket.emit('queue-error', { message: 'Unauthorized doctor room access' });
+    }
     socket.join(`doctor-${doctorId}`);
+    socket.join('doctors-room');
+    socket.emit('room-joined', { room: `doctor-${doctorId}` });
+  });
+
+  socket.on('join-doctors-room', () => {
+    if (!socket.user || !['DOCTOR', 'ADMIN'].includes(socket.user.role)) {
+      return socket.emit('queue-error', { message: 'Unauthorized: Doctor or Admin role required' });
+    }
+    socket.join('doctors-room');
+    socket.emit('room-joined', { room: 'doctors-room' });
   });
 
   socket.on('join-queue-session', async ({ doctorId, sessionId } = {}) => {
@@ -227,6 +247,8 @@ app.use('/api/opd', opdRoutes);
 app.use('/api/consent', consentRoutes);
 app.use('/api/pharmacies', pharmacyRoutes);
 app.use('/api/queue', queueRoutes);
+app.use('/api/clinical-reports', clinicalReportsRoutes);
+app.use('/api/qr', qrRoutes);
 
 // Health check endpoints (distinguishing server health from database health)
 app.get('/api/health', (req, res) => {

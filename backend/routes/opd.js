@@ -8,8 +8,13 @@ const User = require('../models/User');
 const ClinicalHistory = require('../models/ClinicalHistory');
 const Prescription = require('../models/Prescription');
 const Consultation = require('../models/Consultation');
+const ClinicalReport = require('../models/ClinicalReport');
+const QueueToken = require('../models/QueueToken');
+const Investigation = require('../models/Investigation');
+const MedicalDocument = require('../models/MedicalDocument');
+const Doctor = require('../models/Doctor');
 const { createOpConsultFhirBundle } = require('../services/fhirService');
-const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
+const { authenticateUser, requireRole, createAuditLog, isDoctorAuthorizedForPatient } = require('../middleware/auth');
 
 // Create New OPD Visit
 router.post('/visits', authenticateUser, requireRole(['PATIENT']), async (req, res) => {
@@ -78,10 +83,10 @@ router.post('/visits', authenticateUser, requireRole(['PATIENT']), async (req, r
 
     await createAuditLog(req.user.id, 'PATIENT', 'OPD_CREATED', 'OpdVisit', opdVisit._id);
 
-    // Socket.io real-time broadcast
+    // Scoped Socket.IO broadcast
     const io = req.app.get('io');
     if (io) {
-      io.emit('new-patient', {
+      const payload = {
         id: patient._id,
         visitId: opdVisit._id,
         patientId: patient._id,
@@ -92,7 +97,10 @@ router.post('/visits', authenticateUser, requireRole(['PATIENT']), async (req, r
         token: generatedToken,
         status: 'Registered',
         submittedAt: new Date()
-      });
+      };
+      io.to('doctors-room').emit('new-patient', payload);
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'OPD_CREATED', visitId: opdVisit._id });
+      io.to(`patient-${patient._id}`).emit('opd-visit-created', payload);
     }
 
     res.status(201).json({
@@ -106,7 +114,7 @@ router.post('/visits', authenticateUser, requireRole(['PATIENT']), async (req, r
   }
 });
 
-// Get All OPD Visits for current patient
+// Get All OPD Visits for current patient (Enriched with finalized reports & prescriptions summary)
 router.get('/visits', authenticateUser, requireRole(['PATIENT']), async (req, res) => {
   try {
     const patient = await Patient.findOne({ userId: req.user.id });
@@ -118,9 +126,60 @@ router.get('/visits', authenticateUser, requireRole(['PATIENT']), async (req, re
       patientId: patient._id
     }).populate('departmentId').sort({ createdAt: -1 });
 
+    const visitIds = visits.map((v) => v._id);
+    const doctorUserIds = visits.map((v) => v.doctorId).filter(Boolean);
+
+    const [reports, prescriptions, tokens, doctors] = await Promise.all([
+      ClinicalReport.find({ opdVisitId: { $in: visitIds }, reportStatus: 'FINALIZED' }).sort({ finalizedAt: -1 }),
+      Prescription.find({ opdVisitId: { $in: visitIds }, status: { $nin: ['Draft', 'DRAFT'] } }).sort({ date: -1 }),
+      QueueToken.find({ $or: [{ opdVisitId: { $in: visitIds } }, { patientId: patient._id }] }).sort({ createdAt: -1 }),
+      Doctor.find({ userId: { $in: doctorUserIds } }).select('userId name qualification department')
+    ]);
+
+    const docMap = new Map(doctors.map((d) => [String(d.userId), d]));
+    const reportByVisit = new Map();
+    for (const r of reports) {
+      const vid = String(r.opdVisitId);
+      if (!reportByVisit.has(vid)) reportByVisit.set(vid, r);
+    }
+    const rxByVisit = new Map();
+    for (const rx of prescriptions) {
+      const vid = String(rx.opdVisitId);
+      if (!rxByVisit.has(vid)) rxByVisit.set(vid, []);
+      rxByVisit.get(vid).push(rx);
+    }
+    const tokenByVisit = new Map();
+    for (const tok of tokens) {
+      if (tok.opdVisitId && !tokenByVisit.has(String(tok.opdVisitId))) {
+        tokenByVisit.set(String(tok.opdVisitId), tok);
+      }
+    }
+
+    const enriched = visits.map((v) => {
+      const obj = v.toObject();
+      const vid = String(v._id);
+      const doc = v.doctorId ? docMap.get(String(v.doctorId)) : null;
+      const report = reportByVisit.get(vid) || null;
+      const rxList = rxByVisit.get(vid) || [];
+      const tok = tokenByVisit.get(vid) || null;
+      return {
+        ...obj,
+        doctorName: doc?.name || report?.doctorNameSnapshot || rxList[0]?.doctorName || 'Assigned Doctor',
+        doctorQualification: doc?.qualification || report?.doctorQualificationSnapshot || '',
+        queueTokenStatus: tok?.status || v.status,
+        queueTokenId: v.queueTokenId || tok?._id || null,
+        displayToken: tok?.displayToken || v.tokenNumber,
+        hasFinalizedReport: Boolean(report),
+        finalizedReportId: report?._id || null,
+        finalizedDiagnosis: report?.primaryDiagnosis || rxList[0]?.diagnosis || '',
+        finalizedPrescriptionCount: rxList.length,
+        latestPrescriptionId: rxList[0]?._id || null
+      };
+    });
+
     res.json({
       success: true,
-      data: visits
+      data: enriched
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -149,6 +208,72 @@ router.get('/visits/active', authenticateUser, requireRole(['PATIENT']), async (
   }
 });
 
+// Get Complete Linked Visit Dossier (Patient sees ONLY FINALIZED reports/prescriptions & released docs)
+router.get('/visits/:id/full', authenticateUser, async (req, res) => {
+  try {
+    const visit = await OpdVisit.findById(req.params.id).populate('departmentId');
+    if (!visit) {
+      return res.status(404).json({ success: false, message: 'OPD Visit not found' });
+    }
+
+    if (req.user.role === 'PATIENT' && visit.userId.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Access denied to other patient visit' });
+    }
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, visit.patientId);
+      if (!authorized) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient visit assigned to another clinician.' });
+      }
+    } else if (!['PATIENT', 'ADMIN', 'DOCTOR'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Forbidden' });
+    }
+
+    const patient = await Patient.findById(visit.patientId);
+    const doctor = visit.doctorId
+      ? await Doctor.findOne({ userId: visit.doctorId }).select('name qualification specialization department roomNumber hospitalName')
+      : null;
+
+    const reportQuery = { opdVisitId: visit._id };
+    const rxQuery = { opdVisitId: visit._id };
+    const docQuery = { patientId: visit.patientId, $or: [{ opdVisitId: visit._id }, { opdVisitId: null }] };
+
+    if (req.user.role === 'PATIENT') {
+      reportQuery.reportStatus = 'FINALIZED';
+      rxQuery.status = { $nin: ['Draft', 'DRAFT'] };
+      docQuery.visibility = 'Released';
+    }
+
+    const [clinicalReports, prescriptions, queueToken, consultation, investigations, documents] = await Promise.all([
+      ClinicalReport.find(reportQuery).sort({ finalizedAt: -1, updatedAt: -1 }),
+      Prescription.find(rxQuery).populate('doctorId', 'firstName lastName role').sort({ date: -1 }),
+      visit.queueTokenId
+        ? QueueToken.findById(visit.queueTokenId)
+        : QueueToken.findOne({ opdVisitId: visit._id }).sort({ createdAt: -1 }),
+      Consultation.findOne({ $or: [{ opdVisitId: visit._id }, { patientId: visit.patientId }] }).sort({ createdAt: -1 }),
+      Investigation.find({ patientId: visit.patientId }).sort({ orderedDate: -1 }).limit(10),
+      MedicalDocument.find(docQuery).sort({ uploadedAt: -1 }).limit(15)
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        visit,
+        patient,
+        doctor,
+        queueToken,
+        consultation,
+        clinicalReports,
+        latestClinicalReport: clinicalReports[0] || null,
+        prescriptions,
+        investigations,
+        documents
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Get single visit by ID
 router.get('/visits/:id', authenticateUser, async (req, res) => {
   try {
@@ -157,9 +282,14 @@ router.get('/visits/:id', authenticateUser, async (req, res) => {
       return res.status(404).json({ success: false, message: 'OPD Visit not found' });
     }
 
-    // Patient can only view their own visit
     if (req.user.role === 'PATIENT' && visit.userId.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Forbidden: Access denied to other patient visit' });
+    }
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, visit.patientId);
+      if (!authorized) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient visit assigned to another clinician.' });
+      }
     }
 
     res.json({ success: true, data: visit });
@@ -258,19 +388,29 @@ router.patch('/visits/:id/status', authenticateUser, async (req, res) => {
 
     // Sync status to patient record
     const statusMap = {
+      'NEW': 'New',
       'REGISTERED': 'Registered',
+      'BOOKED': 'Booked',
+      'CHECKED_IN': 'Checked In',
       'WAITING': 'Waiting for Doctor',
+      'CALLED': 'Called for Consultation',
       'HISTORY_IN_PROGRESS': 'History Collection',
       'HISTORY_COMPLETED': 'Waiting for Doctor',
       'READY_FOR_DOCTOR': 'Waiting for Doctor',
       'IN_CONSULTATION': 'In Consultation',
-      'COMPLETED': 'Completed'
+      'COMPLETED': 'Completed',
+      'CANCELLED': 'Cancelled',
+      'ABSENT': 'Absent'
     };
     await Patient.findByIdAndUpdate(visit.patientId, { currentStatus: statusMap[newStatus] || newStatus });
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('patient-update', { id: visit.patientId, visitId: visit._id, status: visit.status });
+      const evt = { id: visit.patientId, visitId: visit._id, status: visit.status };
+      io.to(`patient-${visit.patientId}`).emit('opd-visit-updated', evt);
+      io.to(`patient-${visit.patientId}`).emit('patient-update', evt);
+      io.to('doctors-room').emit('patient-update', evt);
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'OPD_STATUS', visitId: visit._id });
     }
 
     res.json({

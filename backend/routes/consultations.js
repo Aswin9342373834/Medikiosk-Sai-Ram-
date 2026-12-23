@@ -4,10 +4,12 @@ const Consultation = require('../models/Consultation');
 const Patient = require('../models/Patient');
 const Notification = require('../models/Notification');
 const OpdVisit = require('../models/OpdVisit');
+const ClinicalReport = require('../models/ClinicalReport');
+const Prescription = require('../models/Prescription');
 const QueueToken = require('../models/QueueToken');
 const QueueSession = require('../models/QueueSession');
 const { broadcastQueueUpdates } = require('../services/queueService');
-const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
+const { authenticateUser, requireRole, createAuditLog, isDoctorAuthorizedForPatient } = require('../middleware/auth');
 
 // Start or Update Consultation
 router.post('/start', authenticateUser, requireRole(['DOCTOR']), async (req, res) => {
@@ -41,7 +43,9 @@ router.post('/start', authenticateUser, requireRole(['DOCTOR']), async (req, res
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('patient-update', { id: patientId, status: 'In Consultation' });
+      io.to(`patient-${patientId}`).emit('patient-update', { id: patientId, status: 'In Consultation' });
+      io.to(`doctor-${req.user.id}`).emit('consultation-started', { patientId, consultationId: consultation._id });
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'CONSULTATION_STARTED', patientId });
     }
 
     res.json({ success: true, data: consultation });
@@ -56,6 +60,9 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
     const {
       consultationId,
       patientId,
+      clinicalReportId,
+      skipReportReason,
+      requireFinalizedCheck,
       clinicalAssessment,
       clinicalImpression,
       diagnosis,
@@ -72,6 +79,27 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
           success: false,
           code: 'ALREADY_COMPLETED',
           message: 'This consultation has already been completed.'
+        });
+      }
+    }
+
+    if (requireFinalizedCheck) {
+      const targetReport = clinicalReportId
+        ? await ClinicalReport.findById(clinicalReportId)
+        : await ClinicalReport.findOne({ patientId, doctorId: req.user.id }).sort({ updatedAt: -1 });
+
+      if (targetReport && targetReport.reportStatus === 'DRAFT' && !skipReportReason) {
+        return res.status(409).json({
+          success: false,
+          code: 'CLINICAL_REPORT_DRAFT_PENDING',
+          message: 'An unfinalized Clinical Report draft exists. Please finalize it or confirm completion with a reason.'
+        });
+      }
+      if (!targetReport && !diagnosis?.trim() && !skipReportReason) {
+        return res.status(409).json({
+          success: false,
+          code: 'CLINICAL_REPORT_MISSING',
+          message: 'Please finalize a clinical report or confirm consultation completion with a reason.'
         });
       }
     }
@@ -101,14 +129,24 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
     consultation.completedAt = new Date();
     await consultation.save();
 
+    const completedAt = new Date();
     // Update patient status to Completed and OpdVisit to COMPLETED
     const patient = await Patient.findByIdAndUpdate(patientId, { currentStatus: 'Completed' }, { new: true });
-    await OpdVisit.findOneAndUpdate(
-      { patientId, status: { $in: ['IN_CONSULTATION', 'READY_FOR_DOCTOR', 'WAITING'] } },
-      { status: 'COMPLETED', completedAt: new Date() },
-      { new: true }
+    const completedVisit = await OpdVisit.findOneAndUpdate(
+      { patientId, status: { $nin: ['COMPLETED', 'CANCELLED'] } },
+      { status: 'COMPLETED', completedAt, consultationEndTime: completedAt },
+      { new: true, sort: { createdAt: -1 } }
     );
-    await createAuditLog(req.user.id, 'DOCTOR', 'CONSULTATION_COMPLETED', 'Consultation', consultation._id);
+    await createAuditLog(
+      req.user.id,
+      'DOCTOR',
+      'CONSULTATION_COMPLETED',
+      'Consultation',
+      consultation._id,
+      'Success',
+      skipReportReason ? `Completed with note: ${skipReportReason}` : 'Consultation completed'
+    );
+    await createAuditLog(req.user.id, 'DOCTOR', 'VISIT_COMPLETED', 'OpdVisit', completedVisit?._id || consultation._id);
 
     // Notify patient
     if (patient) {
@@ -157,20 +195,59 @@ router.post('/complete', authenticateUser, requireRole(['DOCTOR']), async (req, 
     }
 
     if (io) {
-      io.emit('consultation-completed', { patientId, consultationId: consultation._id });
-      io.emit('patient-update', { id: patientId, status: 'Completed' });
+      io.to(`patient-${patientId}`).emit('consultation-completed', { patientId, consultationId: consultation._id });
+      io.to(`patient-${patientId}`).emit('patient-update', { id: patientId, status: 'Completed' });
+      io.to(`doctor-${req.user.id}`).emit('consultation-completed', { patientId, consultationId: consultation._id });
+      io.to('doctors-room').emit('consultation-completed', { patientId, consultationId: consultation._id });
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'CONSULTATION_COMPLETED', patientId, consultationId: consultation._id });
     }
 
-    res.json({ success: true, data: consultation });
+    const finalizedReport = await ClinicalReport.findOne({
+      patientId,
+      doctorId: req.user.id,
+      reportStatus: 'FINALIZED'
+    }).sort({ finalizedAt: -1 });
+    const finalizedRx = await Prescription.findOne({
+      patientId,
+      doctorId: req.user.id,
+      status: { $nin: ['Draft', 'DRAFT', 'Cancelled'] }
+    }).sort({ date: -1 });
+
+    res.json({
+      success: true,
+      message: 'Consultation completed successfully.',
+      data: consultation,
+      summary: {
+        patientName: patient?.name || 'Patient',
+        opNumber: completedVisit?.opNumber || patient?.opNumber || '',
+        tokenNumber: activeToken?.displayToken || completedVisit?.tokenNumber || patient?.tokenNumber || '',
+        clinicalReportStatus: finalizedReport ? 'FINALIZED' : (skipReportReason ? 'SKIPPED_WITH_REASON' : 'NONE'),
+        prescriptionStatus: finalizedRx ? 'FINALIZED' : 'NONE',
+        completedAt
+      }
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Get consultations for a patient
+// Get consultations for a patient (Strictly authorized)
 router.get('/patient/:patientId', authenticateUser, async (req, res) => {
   try {
-    const consultations = await Consultation.find({ patientId: req.params.patientId }).sort({ consultationDate: -1 });
+    const { patientId } = req.params;
+    if (req.user.role === 'PATIENT') {
+      const patient = await Patient.findOne({ userId: req.user.id });
+      if (!patient || String(patient._id) !== String(patientId)) {
+        return res.status(403).json({ success: false, message: 'Forbidden: You can only view your own consultations.' });
+      }
+    } else if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, patientId);
+      if (!authorized) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient assigned to another clinician.' });
+      }
+    }
+
+    const consultations = await Consultation.find({ patientId }).sort({ consultationDate: -1 });
     res.json({ success: true, data: consultations });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

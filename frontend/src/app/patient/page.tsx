@@ -13,7 +13,7 @@ import {
   ShieldCheck, AlertCircle, Sparkles, Calendar, Activity, Lock,
   Building2, ArrowRight, Printer, RefreshCw, Thermometer, Weight,
   BadgeAlert, Phone, MapPin, Check, PlusCircle, Stethoscope, ChevronRight,
-  ClipboardList, HeartPulse, FileCheck2
+  ClipboardList, HeartPulse, FileCheck2, QrCode, X, RotateCcw
 } from 'lucide-react';
 
 type SidebarTab = 
@@ -38,7 +38,51 @@ export default function PatientDashboardPage() {
   const [history, setHistory] = useState<any>(null);
   const [documents, setDocuments] = useState<any[]>([]);
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
+  const [investigations, setInvestigations] = useState<any[]>([]);
+  const [consultations, setConsultations] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [liveAlert, setLiveAlert] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrData, setQrData] = useState<any>(null);
+  const [qrStatusMsg, setQrStatusMsg] = useState('');
+  const [qrError, setQrError] = useState('');
+
+  // Interactive Profile Edit state
+  const [editProfile, setEditProfile] = useState({
+    name: '',
+    age: '',
+    gender: 'Other',
+    bloodGroup: '',
+    contactNumber: '',
+    address: '',
+    allergiesText: '',
+    existingConditionsText: '',
+    currentMedications: '',
+    emergencyName: '',
+    emergencyPhone: '',
+    emergencyRelationship: ''
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const populateProfileForm = (p: any) => {
+    setEditProfile({
+      name: p.name || '',
+      age: p.age ? String(p.age) : '',
+      gender: p.gender || 'Other',
+      bloodGroup: p.bloodGroup || '',
+      contactNumber: p.contactNumber || '',
+      address: p.address || p.addressDetails?.address || '',
+      allergiesText: Array.isArray(p.basicHealth?.allergies) ? p.basicHealth.allergies.join(', ') : '',
+      existingConditionsText: Array.isArray(p.basicHealth?.existingConditions) ? p.basicHealth.existingConditions.join(', ') : '',
+      currentMedications: p.basicHealth?.currentMedications || '',
+      emergencyName: p.emergencyContact?.name || '',
+      emergencyPhone: p.emergencyContact?.phone || '',
+      emergencyRelationship: p.emergencyContact?.relationship || ''
+    });
+  };
 
   const fetchPatientData = async () => {
     setLoading(true);
@@ -49,6 +93,7 @@ export default function PatientDashboardPage() {
         if (profRes.success && profRes.data) {
           prof = profRes.data;
           setPatient(prof);
+          populateProfileForm(prof);
         } else {
           setPatient(null);
         }
@@ -56,7 +101,6 @@ export default function PatientDashboardPage() {
         setPatient(null);
       }
 
-      // Fetch Active OPD Visit
       try {
         const visitRes = await api.getActiveOpdVisit();
         if (visitRes.success && visitRes.data) {
@@ -68,7 +112,6 @@ export default function PatientDashboardPage() {
         setActiveVisit(null);
       }
 
-      // Fetch Released Documents
       try {
         const docRes = await api.getMyDocuments();
         if (docRes.success && Array.isArray(docRes.data)) {
@@ -80,7 +123,13 @@ export default function PatientDashboardPage() {
         setDocuments([]);
       }
 
-      // Fetch Prescriptions & History
+      try {
+        const notifRes = await api.getNotifications();
+        if (notifRes.success && Array.isArray(notifRes.data)) {
+          setNotifications(notifRes.data);
+        }
+      } catch (e) {}
+
       if (prof?._id) {
         try {
           const rxRes = await api.getPatientPrescriptions(prof._id);
@@ -90,6 +139,16 @@ export default function PatientDashboardPage() {
         try {
           const histRes = await api.getPatientClinicalHistory(prof._id);
           if (histRes.success) setHistory(histRes.data);
+        } catch (e) {}
+
+        try {
+          const invRes = await api.getPatientInvestigations(prof._id);
+          if (invRes.success && Array.isArray(invRes.data)) setInvestigations(invRes.data);
+        } catch (e) {}
+
+        try {
+          const conRes = await api.getPatientConsultations(prof._id);
+          if (conRes.success && Array.isArray(conRes.data)) setConsultations(conRes.data);
         } catch (e) {}
       }
     } catch (err: any) {
@@ -121,20 +180,146 @@ export default function PatientDashboardPage() {
     }
 
     fetchPatientData();
+  }, []);
 
+  useEffect(() => {
+    if (!patient?._id) return;
     const socket = getSocket();
-    socket.on('report-released', () => fetchPatientData());
-    socket.on('consultation-completed', () => fetchPatientData());
-    socket.on('opd-visit-updated', () => fetchPatientData());
-    socket.on('opd-visit-created', () => fetchPatientData());
+    const joinRoom = () => socket.emit('join-patient-room', patient._id);
+
+    const onConnect = () => {
+      joinRoom();
+      fetchPatientData();
+    };
+    const handleRefresh = (msg: string) => () => {
+      setLiveAlert(msg);
+      fetchPatientData();
+    };
+
+    const onReportReleased = handleRefresh('A medical document has been verified and released to your portal.');
+    const onConsultCompleted = handleRefresh('Your physician consultation was completed and records were updated.');
+    const onRxIssued = handleRefresh('A new digital prescription has been issued to your account.');
+    const onVisitUpdated = handleRefresh('Your OPD visit status was updated.');
+    const onInvUpdated = handleRefresh('Your investigation status was updated.');
+    const onReportFinalized = handleRefresh('Your finalized clinical report is now ready in My Hospital Visits.');
+    const onCheckedIn = handleRefresh('Hospital check-in confirmed! Your OP queue position is live.');
+    const onTokenCalled = handleRefresh('Your OP queue token was called! Please proceed to the consultation room.');
+
+    socket.on('connect', onConnect);
+    socket.on('report-released', onReportReleased);
+    socket.on('document-verified', onVisitUpdated);
+    socket.on('consultation-completed', onConsultCompleted);
+    socket.on('prescription-issued', onRxIssued);
+    socket.on('opd-visit-updated', onVisitUpdated);
+    socket.on('opd-visit-created', onVisitUpdated);
+    socket.on('investigation-updated', onInvUpdated);
+    socket.on('clinical-report-finalized', onReportFinalized);
+    socket.on('patient-checked-in', onCheckedIn);
+    socket.on('queue-token-called', onTokenCalled);
+
+    if (socket.connected) joinRoom();
 
     return () => {
-      socket.off('report-released');
-      socket.off('consultation-completed');
-      socket.off('opd-visit-updated');
-      socket.off('opd-visit-created');
+      socket.off('connect', onConnect);
+      socket.off('report-released', onReportReleased);
+      socket.off('document-verified', onVisitUpdated);
+      socket.off('consultation-completed', onConsultCompleted);
+      socket.off('prescription-issued', onRxIssued);
+      socket.off('opd-visit-updated', onVisitUpdated);
+      socket.off('opd-visit-created', onVisitUpdated);
+      socket.off('investigation-updated', onInvUpdated);
+      socket.off('clinical-report-finalized', onReportFinalized);
+      socket.off('patient-checked-in', onCheckedIn);
+      socket.off('queue-token-called', onTokenCalled);
     };
-  }, []);
+  }, [patient?._id]);
+
+  const handleGenerateQr = async () => {
+    setQrLoading(true);
+    setQrError('');
+    setQrStatusMsg('');
+    try {
+      const res = await api.generatePatientQr(1440);
+      if (res.success && res.data) {
+        setQrData(res.data);
+        setQrStatusMsg(`Active Patient QR pass issued (${res.data.tokenPreview}).`);
+      }
+    } catch (err: any) {
+      setQrError(err.message || 'Unable to generate patient QR code.');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleRevokeQr = async () => {
+    setQrLoading(true);
+    setQrError('');
+    setQrStatusMsg('');
+    try {
+      await api.revokePatientQr();
+      setQrData(null);
+      setQrStatusMsg('All active Patient QR tokens revoked. Staff cannot scan old codes.');
+    } catch (err: any) {
+      setQrError(err.message || 'Unable to revoke QR.');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleOpenPatientQr = async () => {
+    setQrModalOpen(true);
+    if (!qrData) {
+      await handleGenerateQr();
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileMsg(null);
+    try {
+      const payload = {
+        name: editProfile.name.trim(),
+        age: editProfile.age ? Number(editProfile.age) : undefined,
+        gender: editProfile.gender,
+        bloodGroup: editProfile.bloodGroup.trim(),
+        contactNumber: editProfile.contactNumber.trim(),
+        address: editProfile.address.trim(),
+        basicHealth: {
+          ...(patient?.basicHealth || {}),
+          allergies: editProfile.allergiesText.split(',').map((s) => s.trim()).filter(Boolean),
+          existingConditions: editProfile.existingConditionsText.split(',').map((s) => s.trim()).filter(Boolean),
+          currentMedications: editProfile.currentMedications.trim()
+        },
+        emergencyContact: {
+          name: editProfile.emergencyName.trim(),
+          phone: editProfile.emergencyPhone.trim(),
+          relationship: editProfile.emergencyRelationship.trim()
+        }
+      };
+      const res = await api.updatePatientProfile(payload);
+      if (res.success && res.data) {
+        setPatient(res.data);
+        populateProfileForm(res.data);
+        setProfileMsg({ type: 'success', text: 'Profile and emergency contact updated in database.' });
+      }
+    } catch (err: any) {
+      setProfileMsg({ type: 'error', text: err.message || 'Failed to update profile.' });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleDownloadReleasedDoc = async (doc: any) => {
+    try {
+      const { url } = await api.fetchDocumentBlob(doc._id);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.filename || 'medical-document';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {}
+  };
 
   // Determine if patient has an active ongoing OP visit
   const hasActiveOpVisit = !!(activeVisit && activeVisit.status !== 'COMPLETED');
@@ -246,7 +431,7 @@ export default function PatientDashboardPage() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {!patient && !loading && (
                     <Link
                       href="/login"
@@ -254,6 +439,25 @@ export default function PatientDashboardPage() {
                     >
                       {t('authentication.login')}
                     </Link>
+                  )}
+                  {patient && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenPatientQr}
+                        className="px-3.5 py-2.5 bg-[#1e40af] hover:bg-blue-800 text-white font-bold rounded-xl transition text-xs flex items-center gap-1.5 shadow-sm"
+                      >
+                        <QrCode className="w-4 h-4" />
+                        <span>Show My Patient QR</span>
+                      </button>
+                      <Link
+                        href="/patient/op-visits"
+                        className="px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-bold rounded-xl transition text-xs flex items-center gap-1.5"
+                      >
+                        <FileText className="w-4 h-4" />
+                        <span>My Hospital Visits</span>
+                      </Link>
+                    </>
                   )}
                   <button
                     onClick={fetchPatientData}
@@ -265,6 +469,13 @@ export default function PatientDashboardPage() {
                   </button>
                 </div>
               </div>
+
+              {liveAlert && (
+                <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-bold flex items-center justify-between gap-2">
+                  <span>{liveAlert}</span>
+                  <button type="button" onClick={() => setLiveAlert('')} className="underline">Dismiss</button>
+                </div>
+              )}
 
               {/* Smart OP Queue Tracking & Online Booking */}
               <PatientQueuePanel patientId={patient?._id} onBooked={fetchPatientData} />
@@ -604,16 +815,33 @@ export default function PatientDashboardPage() {
                     <span className="font-bold text-slate-700 block uppercase tracking-wider">{t('ai.chiefComplaint')}</span>
                     <p className="text-sm font-semibold text-slate-900">{history.presentingComplaint || 'General Checkup'}</p>
                   </div>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                      <span className="text-slate-400 font-bold block">{t('clinicalHistory.onsetQuestion')}</span>
-                      <span className="font-bold text-slate-800">{history.onset || '1-3 days'}</span>
+                      <span className="text-slate-400 font-bold block">Existing Conditions</span>
+                      <span className="font-bold text-slate-800">{patient?.basicHealth?.existingConditions?.join(', ') || 'None recorded'}</span>
+                    </div>
+                    <div className="p-3 bg-red-50/50 rounded-xl border border-red-200">
+                      <span className="text-red-600 font-bold block">Allergies</span>
+                      <span className="font-bold text-slate-800">{patient?.basicHealth?.allergies?.join(', ') || 'No known allergies'}</span>
                     </div>
                     <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                      <span className="text-slate-400 font-bold block">{t('clinicalHistory.severityQuestion')}</span>
-                      <span className="font-bold text-slate-800">{history.severity || 'Moderate'}</span>
+                      <span className="text-slate-400 font-bold block">Current Medications</span>
+                      <span className="font-bold text-slate-800">{patient?.basicHealth?.currentMedications || 'None recorded'}</span>
                     </div>
                   </div>
+                  {consultations.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <span className="font-bold text-slate-700 uppercase block">Previous Consultations ({consultations.length})</span>
+                      {consultations.map((c: any) => (
+                        <div key={c._id} className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                          <div className="font-bold text-slate-900">{c.diagnosis || 'OPD Consultation'} ({c.department || 'OPD'})</div>
+                          <div className="text-[11px] text-slate-500">
+                            {new Date(c.completedAt || c.consultationDate || c.createdAt).toLocaleDateString()} • {c.treatmentPlan || c.clinicalAssessment || c.status}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-3">
@@ -649,16 +877,23 @@ export default function PatientDashboardPage() {
               {documents.length > 0 ? (
                 <div className="space-y-3">
                   {documents.map((doc: any) => (
-                    <div key={doc._id} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex justify-between items-center">
+                    <div key={doc._id} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap justify-between items-center gap-3">
                       <div>
-                        <h4 className="text-xs font-bold text-slate-900">{doc.originalName}</h4>
-                        <span className="text-[10px] text-slate-400">{doc.documentType} • {new Date(doc.createdAt).toLocaleDateString()}</span>
+                        <h4 className="text-xs font-bold text-slate-900">{doc.filename}</h4>
+                        <span className="text-[10px] text-slate-500">{doc.documentType} • {new Date(doc.uploadedAt || doc.createdAt).toLocaleDateString()}</span>
                       </div>
-                      <span className={`px-2.5 py-1 text-[10px] font-bold rounded-full ${
-                        doc.visibility === 'Released' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                      }`}>
-                        {doc.visibility === 'Released' ? t('documents.releasedBadge') : t('documents.privateBadge')}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-1 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800">
+                          {t('documents.releasedBadge')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadReleasedDoc(doc)}
+                          className="px-3 py-1 bg-[#1e40af] text-white text-[11px] font-bold rounded-lg hover:bg-blue-800"
+                        >
+                          Download
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -680,13 +915,29 @@ export default function PatientDashboardPage() {
           {/* TAB 5: INVESTIGATION REPORTS */}
           {activeTab === 'investigations' && (
             <div className="bg-white rounded-3xl border-2 border-slate-300 p-6 sm:p-8 shadow-sm space-y-6">
-              <h3 className="text-xl font-black text-slate-900">{t('navigation.reports')}</h3>
-              <p className="text-xs text-slate-500">Diagnostic lab reports released by your attending physician.</p>
-              <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
-                <Activity className="w-8 h-8 text-slate-400 mx-auto" />
-                <p className="text-xs text-slate-500 font-medium">{t('documents.doctorReviewPending')}</p>
-                <p className="text-[11px] text-slate-400">{t('documents.privateNotice')}</p>
-              </div>
+              <h3 className="text-xl font-black text-slate-900">{t('navigation.reports')} ({investigations.length})</h3>
+              <p className="text-xs text-slate-500">Diagnostic investigations ordered and updated by your attending physician.</p>
+              {investigations.length > 0 ? (
+                <div className="space-y-3">
+                  {investigations.map((inv: any) => (
+                    <div key={inv._id} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap justify-between items-center gap-3 text-xs">
+                      <div>
+                        <div className="font-bold text-slate-900">{inv.testName} ({inv.category})</div>
+                        <div className="text-slate-600">{inv.result || inv.notes || 'Awaiting laboratory processing'}</div>
+                        <div className="text-[10px] text-slate-400">{new Date(inv.orderedDate || inv.createdAt).toLocaleDateString()}</div>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
+                        inv.status === 'Completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                      }`}>{inv.status}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
+                  <Activity className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-xs text-slate-500 font-medium">No investigations ordered yet.</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -708,22 +959,25 @@ export default function PatientDashboardPage() {
 
               {prescriptions.length > 0 ? (
                 <div className="space-y-3">
-                  {prescriptions.map((rx: any) => (
-                    <div key={rx._id} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold text-slate-900 text-xs">{rx.diagnosis || 'Clinical Consultation'}</span>
-                        <span className="text-[10px] text-slate-400">{new Date(rx.createdAt).toLocaleDateString()}</span>
+                  {prescriptions.map((rx: any) => {
+                    const rxItems = rx.items || rx.medications || [];
+                    return (
+                      <div key={rx._id} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+                        <div className="flex justify-between items-center">
+                          <span className="font-bold text-slate-900 text-xs">{rx.diagnosis || 'Clinical Consultation'}</span>
+                          <span className="text-[10px] text-slate-400">{new Date(rx.date || rx.createdAt).toLocaleDateString()}</span>
+                        </div>
+                        <div className="space-y-1">
+                          {rxItems.map((m: any, idx: number) => (
+                            <div key={idx} className="text-xs text-slate-700 flex justify-between border-t border-slate-200/60 pt-1">
+                              <span className="font-semibold">{m.medicine || m.name} {m.strength || ''} ({m.dosage})</span>
+                              <span className="text-slate-500">{m.frequency} • {m.duration}</span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      <div className="space-y-1">
-                        {rx.medications?.map((m: any, idx: number) => (
-                          <div key={idx} className="text-xs text-slate-700 flex justify-between border-t border-slate-200/60 pt-1">
-                            <span className="font-semibold">{m.name} ({m.dosage})</span>
-                            <span className="text-slate-500">{m.frequency} • {m.duration}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
@@ -815,19 +1069,36 @@ export default function PatientDashboardPage() {
           {/* TAB 10: NOTIFICATIONS */}
           {activeTab === 'notifications' && (
             <div className="bg-white rounded-3xl border-2 border-slate-300 p-6 sm:p-8 shadow-sm space-y-6">
-              <h3 className="text-xl font-black text-slate-900">{t('notifications.title')}</h3>
+              <h3 className="text-xl font-black text-slate-900">{t('notifications.title')} ({notifications.length})</h3>
               <div className="space-y-3 text-xs">
-                <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl flex items-start gap-3">
-                  <Bell className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-blue-900 font-bold block">OPD Token Generated</strong>
-                    <p className="text-blue-800">
-                      {patient?.tokenNumber 
-                        ? `Token ${patient.tokenNumber} issued for ${patient.department || 'OPD'}.`
-                        : 'No active OPD token issued yet.'}
-                    </p>
-                  </div>
-                </div>
+                {notifications.length > 0 ? (
+                  notifications.map((notif: any) => (
+                    <div key={notif._id} className={`p-4 rounded-2xl border flex items-start justify-between gap-3 ${notif.isRead ? 'bg-slate-50 border-slate-200' : 'bg-blue-50 border-blue-200'}`}>
+                      <div className="flex items-start gap-3">
+                        <Bell className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="text-slate-900 font-bold block">{notif.title}</strong>
+                          <p className="text-slate-700">{notif.message}</p>
+                          <span className="text-[10px] text-slate-400">{new Date(notif.createdAt).toLocaleString()}</span>
+                        </div>
+                      </div>
+                      {!notif.isRead && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.markNotificationRead(notif._id);
+                            fetchPatientData();
+                          }}
+                          className="text-[11px] font-bold text-[#1e40af] hover:underline shrink-0"
+                        >
+                          Mark Read
+                        </button>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-slate-500">No notifications recorded yet.</p>
+                )}
               </div>
             </div>
           )}
@@ -835,32 +1106,241 @@ export default function PatientDashboardPage() {
           {/* TAB 11: PROFILE */}
           {activeTab === 'profile' && (
             <div className="bg-white rounded-3xl border-2 border-slate-300 p-6 sm:p-8 shadow-sm space-y-6">
-              <h3 className="text-xl font-black text-slate-900">{t('navigation.profile')}</h3>
-              <div className="grid grid-cols-2 gap-4 text-xs">
-                <div className="p-3 bg-slate-50 rounded-xl border">
-                  <span className="text-slate-400 font-bold uppercase block">{t('opd.fullName')}</span>
-                  <span className="font-bold text-slate-900">{patient?.name || '—'}</span>
+              <div className="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+                <div>
+                  <h3 className="text-xl font-black text-slate-900">{t('navigation.profile')}</h3>
+                  <p className="text-xs text-slate-500">Update personal information, allergies, medications &amp; emergency contact</p>
                 </div>
-                <div className="p-3 bg-slate-50 rounded-xl border">
-                  <span className="text-slate-400 font-bold uppercase block">{t('authentication.abhaId')}</span>
-                  <span className="font-mono font-bold text-slate-900">{patient?.abhaId || '—'}</span>
-                </div>
-                <div className="p-3 bg-slate-50 rounded-xl border">
-                  <span className="text-slate-400 font-bold uppercase block">{t('patient.bloodGroup')}</span>
-                  <span className="font-bold text-slate-900">{patient?.bloodGroup || '—'}</span>
-                </div>
-                <div className="p-3 bg-slate-50 rounded-xl border">
-                  <span className="text-slate-400 font-bold uppercase block">{t('patient.preferredLanguage')}</span>
-                  <span className="font-bold text-slate-900">
-                    {language === 'ta' ? 'தமிழ் (Tamil)' : language === 'hi' ? 'हिन्दी (Hindi)' : 'English'}
-                  </span>
-                </div>
+                <span className="text-xs font-mono font-bold bg-blue-50 text-[#1e40af] px-3 py-1 rounded-full">
+                  ABHA: {patient?.abhaId || '—'}
+                </span>
               </div>
+
+              {profileMsg && (
+                <div className={`p-3 rounded-xl border text-xs font-bold ${
+                  profileMsg.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-700'
+                }`}>
+                  {profileMsg.text}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Full Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={editProfile.name}
+                      onChange={(e) => setEditProfile({ ...editProfile, name: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Age</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={130}
+                      value={editProfile.age}
+                      onChange={(e) => setEditProfile({ ...editProfile, age: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Gender</label>
+                    <select
+                      value={editProfile.gender}
+                      onChange={(e) => setEditProfile({ ...editProfile, gender: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                    >
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Blood Group</label>
+                    <input
+                      type="text"
+                      value={editProfile.bloodGroup}
+                      onChange={(e) => setEditProfile({ ...editProfile, bloodGroup: e.target.value })}
+                      placeholder="e.g. B+"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Phone Number</label>
+                    <input
+                      type="text"
+                      value={editProfile.contactNumber}
+                      onChange={(e) => setEditProfile({ ...editProfile, contactNumber: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Address</label>
+                    <input
+                      type="text"
+                      value={editProfile.address}
+                      onChange={(e) => setEditProfile({ ...editProfile, address: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Allergies (comma separated)</label>
+                    <input
+                      type="text"
+                      value={editProfile.allergiesText}
+                      onChange={(e) => setEditProfile({ ...editProfile, allergiesText: e.target.value })}
+                      placeholder="Penicillin, Sulfa"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Existing Conditions</label>
+                    <input
+                      type="text"
+                      value={editProfile.existingConditionsText}
+                      onChange={(e) => setEditProfile({ ...editProfile, existingConditionsText: e.target.value })}
+                      placeholder="Diabetes, Hypertension"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Current Medications</label>
+                    <input
+                      type="text"
+                      value={editProfile.currentMedications}
+                      onChange={(e) => setEditProfile({ ...editProfile, currentMedications: e.target.value })}
+                      placeholder="Metformin 500mg BD"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Emergency Contact Name</label>
+                    <input
+                      type="text"
+                      value={editProfile.emergencyName}
+                      onChange={(e) => setEditProfile({ ...editProfile, emergencyName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Emergency Contact Phone</label>
+                    <input
+                      type="text"
+                      value={editProfile.emergencyPhone}
+                      onChange={(e) => setEditProfile({ ...editProfile, emergencyPhone: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 uppercase mb-1">Relationship</label>
+                    <input
+                      type="text"
+                      value={editProfile.emergencyRelationship}
+                      onChange={(e) => setEditProfile({ ...editProfile, emergencyRelationship: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="px-6 py-2.5 bg-[#1e40af] hover:bg-blue-800 text-white font-black rounded-xl transition disabled:opacity-50"
+                  >
+                    {savingProfile ? 'Saving Profile...' : 'Save Profile Changes'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
 
         </main>
       </div>
+
+      {/* Patient Identity QR Modal */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200 text-center">
+            <div className="flex justify-between items-center border-b border-slate-200 pb-3 text-left">
+              <div>
+                <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
+                  <QrCode className="w-5 h-5 text-[#1e40af]" />
+                  <span>MediKiosk Patient QR Pass</span>
+                </h3>
+                <p className="text-[11px] text-slate-500">Show this QR at OPD Reception or Doctor Desk</p>
+              </div>
+              <button type="button" onClick={() => setQrModalOpen(false)} className="p-1 hover:bg-slate-100 rounded-lg">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {qrError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">{qrError}</div>
+            )}
+            {qrStatusMsg && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
+                {qrStatusMsg}
+              </div>
+            )}
+
+            {qrLoading ? (
+              <div className="p-10 text-xs text-slate-500 font-semibold">Generating secure opaque QR pass...</div>
+            ) : qrData ? (
+              <div className="space-y-3">
+                <img
+                  src={qrData.qrDataUrl}
+                  alt="Patient Identity QR"
+                  className="w-52 h-52 mx-auto rounded-2xl border-2 border-slate-200 p-2 bg-white"
+                />
+                <div className="text-xs text-slate-700 font-bold">
+                  {patient?.name} • ABHA: {patient?.abhaId}
+                </div>
+                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-mono text-slate-600 break-all">
+                  {qrData.qrPayload}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  Opaque revocable pass ({qrData.tokenPreview}) • Expires {new Date(qrData.expiresAt).toLocaleString()} • Contains zero diagnosis/clinical records.
+                </div>
+              </div>
+            ) : (
+              <div className="p-6 text-xs text-slate-500">No active QR pass. Click Generate New QR below.</div>
+            )}
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                disabled={qrLoading}
+                onClick={handleGenerateQr}
+                className="flex-1 py-2.5 bg-[#1e40af] hover:bg-blue-800 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{qrData ? 'Regenerate QR' : 'Generate QR'}</span>
+              </button>
+              {qrData && (
+                <button
+                  type="button"
+                  disabled={qrLoading}
+                  onClick={handleRevokeQr}
+                  className="px-4 py-2.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold rounded-xl text-xs disabled:opacity-50"
+                >
+                  Revoke QR
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

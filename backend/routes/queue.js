@@ -9,6 +9,8 @@ const Patient = require('../models/Patient');
 const User = require('../models/User');
 const OpdVisit = require('../models/OpdVisit');
 const Consultation = require('../models/Consultation');
+const ClinicalReport = require('../models/ClinicalReport');
+const Prescription = require('../models/Prescription');
 const AuditLog = require('../models/AuditLog');
 const {
   authenticateUser,
@@ -271,10 +273,13 @@ router.post('/book/online', authenticateUser, requireRole(['PATIENT']), async (r
         departmentId: session.departmentId,
         departmentName: session.departmentName,
         doctorId: session.doctorId,
+        queueTokenId: token._id,
         clinicalMode: dept?.clinicalMode || 'MEDICAL',
         preferredLanguage: patient.preferredLanguage || 'English',
         tokenNumber: token.displayToken,
         opNumber: opNum,
+        chiefComplaint: reasonForVisit || patient.basicHealth?.reasonForVisit || '',
+        visitDate: session.clinicDate,
         status: 'WAITING',
         visitType: 'New',
         opdType: dept?.clinicalMode === 'AYUSH' ? 'AYUSH' : 'General OPD'
@@ -284,6 +289,9 @@ router.post('/book/online', authenticateUser, requireRole(['PATIENT']), async (r
     } else {
       linkedVisit.tokenNumber = token.displayToken;
       linkedVisit.doctorId = session.doctorId;
+      linkedVisit.queueTokenId = token._id;
+      linkedVisit.visitDate = session.clinicDate;
+      if (reasonForVisit) linkedVisit.chiefComplaint = reasonForVisit;
       if (linkedVisit.status === 'REGISTERED') linkedVisit.status = 'WAITING';
       await linkedVisit.save();
     }
@@ -319,6 +327,20 @@ router.post('/book/online', authenticateUser, requireRole(['PATIENT']), async (r
 
     const io = req.app.get('io');
     const snapshot = await broadcastQueueUpdates(io, session._id);
+    if (io) {
+      const createdEvt = {
+        tokenId: token._id,
+        displayToken: token.displayToken,
+        patientId: patient._id,
+        patientName: patient.name,
+        doctorId: session.doctorId,
+        queueSessionId: session._id,
+        bookingSource: 'ONLINE'
+      };
+      io.to(`doctor-${session.doctorId}`).emit('queue-token-created', createdEvt);
+      io.to(`patient-${patient._id}`).emit('queue-token-created', createdEvt);
+      io.to('admin-queue-room').emit('queue-token-created', createdEvt);
+    }
     const waitingEntry = snapshot?.waitingList.find((w) => String(w._id) === String(token._id));
 
     res.status(201).json({
@@ -416,10 +438,13 @@ router.post('/book/counter', authenticateUser, async (req, res) => {
       departmentId: session.departmentId,
       departmentName: session.departmentName,
       doctorId: session.doctorId,
+      queueTokenId: token._id,
       clinicalMode: dept?.clinicalMode || 'MEDICAL',
       preferredLanguage: patient.preferredLanguage || 'English',
       tokenNumber: token.displayToken,
       opNumber: opNum,
+      chiefComplaint: reasonForVisit || patient.basicHealth?.reasonForVisit || '',
+      visitDate: session.clinicDate,
       status: 'WAITING',
       visitType: 'New',
       opdType: dept?.clinicalMode === 'AYUSH' ? 'AYUSH' : 'General OPD'
@@ -459,6 +484,20 @@ router.post('/book/counter', authenticateUser, async (req, res) => {
 
     const io = req.app.get('io');
     const snapshot = await broadcastQueueUpdates(io, session._id);
+    if (io) {
+      const createdEvt = {
+        tokenId: token._id,
+        displayToken: token.displayToken,
+        patientId: patient._id,
+        patientName: patient.name,
+        doctorId: session.doctorId,
+        queueSessionId: session._id,
+        bookingSource: 'COUNTER'
+      };
+      io.to(`doctor-${session.doctorId}`).emit('queue-token-created', createdEvt);
+      io.to(`patient-${patient._id}`).emit('queue-token-created', createdEvt);
+      io.to('admin-queue-room').emit('queue-token-created', createdEvt);
+    }
     const waitingEntry = snapshot?.waitingList.find((w) => String(w._id) === String(token._id));
 
     res.status(201).json({
@@ -541,12 +580,41 @@ router.patch('/tokens/:tokenId/check-in', authenticateUser, async (req, res) => 
       return res.status(400).json({ success: false, message: `Cannot check in token in ${token.status} state.` });
     }
 
+    const now = new Date();
     token.status = 'CHECKED_IN';
-    token.checkedInAt = new Date();
+    token.checkedInAt = now;
     await token.save();
+
+    if (token.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(token.opdVisitId, { status: 'CHECKED_IN', checkInTime: now });
+    }
+    await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Checked In' });
+
+    await createAuditLog(
+      req.user.id,
+      req.user.role,
+      'QUEUE_TOKEN_CHECKED_IN',
+      'QueueToken',
+      token._id,
+      'Success',
+      `Checked in token ${token.displayToken}`
+    );
 
     const io = req.app.get('io');
     await broadcastQueueUpdates(io, token.queueSessionId);
+    if (io) {
+      const evt = {
+        tokenId: token._id,
+        displayToken: token.displayToken,
+        patientId: token.patientId,
+        doctorId: token.doctorId,
+        queueSessionId: token.queueSessionId,
+        checkedInAt: now
+      };
+      io.to(`doctor-${token.doctorId}`).emit('patient-checked-in', evt);
+      io.to('admin-queue-room').emit('patient-checked-in', evt);
+      io.to(`patient-${token.patientId}`).emit('patient-checked-in', evt);
+    }
 
     res.json({ success: true, data: token });
   } catch (error) {
@@ -702,6 +770,11 @@ router.post('/doctor/call-next', authenticateUser, requireRole(['DOCTOR', 'ADMIN
       currentServingTokenId: calledToken._id
     });
 
+    if (calledToken.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(calledToken.opdVisitId, { status: 'CALLED', calledTime: calledToken.calledAt });
+    }
+    await Patient.findByIdAndUpdate(calledToken.patientId, { currentStatus: 'Called for Consultation' });
+
     await createAuditLog(
       req.user.id,
       req.user.role,
@@ -723,6 +796,19 @@ router.post('/doctor/call-next', authenticateUser, requireRole(['DOCTOR', 'ADMIN
 
     const io = req.app.get('io');
     const updatedSnapshot = await broadcastQueueUpdates(io, session._id);
+    if (io) {
+      const calledEvt = {
+        tokenId: calledToken._id,
+        displayToken: calledToken.displayToken,
+        patientId: calledToken.patientId,
+        doctorId: session.doctorId,
+        queueSessionId: session._id,
+        calledAt: calledToken.calledAt
+      };
+      io.to(`patient-${calledToken.patientId}`).emit('queue-token-called', calledEvt);
+      io.to(`doctor-${session.doctorId}`).emit('queue-token-called', calledEvt);
+      io.to('admin-queue-room').emit('queue-token-called', calledEvt);
+    }
 
     res.json({
       success: true,
@@ -827,6 +913,27 @@ router.post('/tokens/:tokenId/complete-consultation', authenticateUser, requireR
       return res.status(400).json({ success: false, message: `Token must be IN_CONSULTATION to complete (currently ${token.status}).` });
     }
 
+    const { requireFinalizedCheck, skipReportReason, clinicalReportId } = req.body || {};
+    if (requireFinalizedCheck) {
+      const activeReport = clinicalReportId
+        ? await ClinicalReport.findById(clinicalReportId)
+        : await ClinicalReport.findOne({ patientId: token.patientId, doctorId: req.user.id }).sort({ updatedAt: -1 });
+      if (activeReport && activeReport.reportStatus === 'DRAFT' && !skipReportReason) {
+        return res.status(409).json({
+          success: false,
+          code: 'CLINICAL_REPORT_DRAFT_PENDING',
+          message: 'Clinical report is still in DRAFT status. Finalize it or confirm completion with a reason.'
+        });
+      }
+      if (!activeReport && !skipReportReason) {
+        return res.status(409).json({
+          success: false,
+          code: 'CLINICAL_REPORT_MISSING',
+          message: 'Please finalize a clinical report or confirm completion with a reason.'
+        });
+      }
+    }
+
     const completedAt = new Date();
     token.status = 'COMPLETED';
     token.completedAt = completedAt;
@@ -856,10 +963,14 @@ router.post('/tokens/:tokenId/complete-consultation', authenticateUser, requireR
         { status: 'COMPLETED', completedAt }
       );
     }
-    if (token.opdVisitId) {
-      await OpdVisit.findByIdAndUpdate(token.opdVisitId, { status: 'COMPLETED', completedAt });
-    }
-    await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Completed' });
+    const completedVisit = token.opdVisitId
+      ? await OpdVisit.findByIdAndUpdate(
+          token.opdVisitId,
+          { status: 'COMPLETED', completedAt, consultationEndTime: completedAt },
+          { new: true }
+        )
+      : null;
+    const patient = await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Completed' }, { new: true });
 
     await createAuditLog(
       req.user.id,
@@ -868,22 +979,54 @@ router.post('/tokens/:tokenId/complete-consultation', authenticateUser, requireR
       'QueueToken',
       token._id,
       'Success',
-      `Consultation completed for token ${token.displayToken}`
+      skipReportReason
+        ? `Consultation completed for token ${token.displayToken} (note: ${skipReportReason})`
+        : `Consultation completed for token ${token.displayToken}`
     );
 
     await createQueueNotification({
       userId: token.userId,
       recipientRole: 'PATIENT',
       title: 'Consultation Completed',
-      message: `Your consultation for token ${token.displayToken} has been completed.`,
+      message: `Your consultation for token ${token.displayToken} has been completed. View records & prescriptions in My Hospital Visits.`,
       type: 'Info',
-      actionUrl: '/patient/records'
+      actionUrl: '/patient/op-visits'
     });
+
+    const [finalizedReport, finalizedRx] = await Promise.all([
+      ClinicalReport.findOne({ patientId: token.patientId, doctorId: req.user.id, reportStatus: 'FINALIZED' }).sort({ finalizedAt: -1 }),
+      Prescription.findOne({ patientId: token.patientId, doctorId: req.user.id, status: { $nin: ['Draft', 'DRAFT', 'Cancelled'] } }).sort({ date: -1 })
+    ]);
 
     const io = req.app.get('io');
     await broadcastQueueUpdates(io, token.queueSessionId);
+    if (io) {
+      const evt = {
+        tokenId: token._id,
+        displayToken: token.displayToken,
+        patientId: token.patientId,
+        doctorId: req.user.id,
+        opdVisitId: token.opdVisitId,
+        completedAt
+      };
+      io.to(`patient-${token.patientId}`).emit('consultation-completed', evt);
+      io.to(`doctor-${req.user.id}`).emit('consultation-completed', evt);
+      io.to('admin-queue-room').emit('consultation-completed', evt);
+    }
 
-    res.json({ success: true, data: token });
+    res.json({
+      success: true,
+      message: 'Consultation completed successfully.',
+      data: token,
+      summary: {
+        patientName: patient?.name || 'Patient',
+        opNumber: completedVisit?.opNumber || patient?.opNumber || '',
+        tokenNumber: token.displayToken,
+        clinicalReportStatus: finalizedReport ? 'FINALIZED' : (skipReportReason ? 'SKIPPED_WITH_REASON' : 'NONE'),
+        prescriptionStatus: finalizedRx ? 'FINALIZED' : 'NONE',
+        completedAt
+      }
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -908,6 +1051,11 @@ router.post('/tokens/:tokenId/skip', authenticateUser, requireRole(['DOCTOR', 'A
     token.skipReason = reason;
     token.skippedAt = new Date();
     await token.save();
+
+    if (token.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(token.opdVisitId, { status: 'ABSENT' });
+    }
+    await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Absent / Skipped' });
 
     const session = await QueueSession.findById(token.queueSessionId);
     if (session && String(session.currentServingTokenId) === String(token._id)) {
@@ -939,6 +1087,294 @@ router.post('/tokens/:tokenId/skip', authenticateUser, requireRole(['DOCTOR', 'A
     await broadcastQueueUpdates(io, token.queueSessionId);
 
     res.json({ success: true, data: token });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 14B. Next Patient Transition (Loads & opens next eligible patient after completing previous)
+router.post('/doctor/next-patient', authenticateUser, requireRole(['DOCTOR']), async (req, res) => {
+  let lockedSession = null;
+  try {
+    const { sessionId, clinicDate, sessionName, autoStart = true } = req.body || {};
+    const targetDoctorId = req.user.id;
+
+    let session = null;
+    if (sessionId && mongoose.isValidObjectId(sessionId)) {
+      session = await QueueSession.findById(sessionId);
+    } else {
+      session = await findOrCreateDoctorSession({
+        doctorUserId: targetDoctorId,
+        clinicDate: clinicDate || getTodayDateStr(),
+        sessionName: sessionName || 'Morning OPD'
+      });
+    }
+
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Queue session not found.' });
+    }
+    if (String(session.doctorId) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Cannot advance another doctor queue.' });
+    }
+
+    lockedSession = await QueueSession.findOneAndUpdate(
+      { _id: session._id, isCallingLock: { $ne: true } },
+      { isCallingLock: true },
+      { new: true }
+    );
+    if (!lockedSession) {
+      return res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_CALL_IN_PROGRESS',
+        message: 'Another queue transition is in progress. Please retry.'
+      });
+    }
+
+    const activeServing = await QueueToken.findOne({
+      queueSessionId: session._id,
+      status: { $in: ['CALLED', 'IN_CONSULTATION'] }
+    });
+    if (activeServing) {
+      return res.status(409).json({
+        success: false,
+        code: 'PATIENT_ALREADY_SERVING',
+        message: `Token ${activeServing.displayToken} is currently ${activeServing.status}. Complete or defer it before opening the next patient.`
+      });
+    }
+
+    const snapshotBefore = await computeQueueSnapshot(session._id);
+    const nextCandidate = snapshotBefore?.waitingList?.[0];
+    if (!nextCandidate) {
+      return res.json({
+        success: true,
+        queueEmpty: true,
+        message: 'No waiting patients remaining in queue.',
+        data: {
+          nextToken: null,
+          snapshot: snapshotBefore
+        }
+      });
+    }
+
+    const now = new Date();
+    const targetStatus = autoStart ? 'IN_CONSULTATION' : 'CALLED';
+    const nextToken = await QueueToken.findOneAndUpdate(
+      { _id: nextCandidate._id, status: { $in: WAITING_STATUSES } },
+      {
+        status: targetStatus,
+        calledAt: now,
+        ...(autoStart ? { consultationStartedAt: now } : {})
+      },
+      { new: true }
+    );
+
+    if (!nextToken) {
+      return res.status(409).json({ success: false, message: 'Next token status changed concurrently.' });
+    }
+
+    let consultation = null;
+    if (autoStart) {
+      consultation = await Consultation.findOne({
+        patientId: nextToken.patientId,
+        status: { $in: ['WAITING', 'IN_PROGRESS'] }
+      });
+      if (!consultation) {
+        consultation = await Consultation.create({
+          patientId: nextToken.patientId,
+          doctorId: req.user.id,
+          department: nextToken.departmentName,
+          opdVisitId: nextToken.opdVisitId || undefined,
+          queueTokenId: nextToken._id,
+          status: 'IN_PROGRESS'
+        });
+      } else {
+        consultation.status = 'IN_PROGRESS';
+        consultation.doctorId = req.user.id;
+        await consultation.save();
+      }
+      nextToken.consultationId = consultation._id;
+      await nextToken.save();
+    }
+
+    await QueueSession.findByIdAndUpdate(session._id, {
+      currentServingToken: nextToken.displayToken,
+      currentServingTokenId: nextToken._id
+    });
+
+    if (nextToken.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(nextToken.opdVisitId, {
+        status: targetStatus,
+        doctorId: req.user.id,
+        calledTime: now,
+        ...(autoStart ? { consultationStartedAt: now } : {})
+      });
+    }
+    await Patient.findByIdAndUpdate(nextToken.patientId, {
+      currentStatus: autoStart ? 'In Consultation' : 'Called for Consultation'
+    });
+
+    await createAuditLog(
+      req.user.id,
+      'DOCTOR',
+      autoStart ? 'QUEUE_CONSULTATION_STARTED' : 'QUEUE_TOKEN_CALLED',
+      'QueueToken',
+      nextToken._id,
+      'Success',
+      `Next Patient loaded: token ${nextToken.displayToken}`
+    );
+
+    await createQueueNotification({
+      userId: nextToken.userId,
+      recipientRole: 'PATIENT',
+      title: `Token ${nextToken.displayToken} — Your Turn Now`,
+      message: `Please proceed immediately to ${session.departmentName} consultation room.`,
+      type: 'Warning',
+      actionUrl: '/patient'
+    });
+
+    const io = req.app.get('io');
+    const updatedSnapshot = await broadcastQueueUpdates(io, session._id);
+    if (io) {
+      const evt = {
+        tokenId: nextToken._id,
+        displayToken: nextToken.displayToken,
+        patientId: nextToken.patientId,
+        doctorId: req.user.id,
+        queueSessionId: session._id,
+        calledAt: now
+      };
+      io.to(`patient-${nextToken.patientId}`).emit('queue-token-called', evt);
+      io.to(`doctor-${req.user.id}`).emit('queue-token-called', evt);
+      io.to('admin-queue-room').emit('queue-token-called', evt);
+      if (autoStart) {
+        io.to(`doctor-${req.user.id}`).emit('consultation-started', { patientId: nextToken.patientId, consultationId: consultation?._id });
+      }
+    }
+
+    res.json({
+      success: true,
+      queueEmpty: false,
+      message: `Next patient ${nextToken.displayToken} loaded.`,
+      data: {
+        nextToken,
+        consultation,
+        snapshot: updatedSnapshot
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  } finally {
+    if (lockedSession) {
+      await QueueSession.findByIdAndUpdate(lockedSession._id, { isCallingLock: false }).catch(() => {});
+    }
+  }
+});
+
+// 14C. Defer / Return Later (Preserves token & keeps eligible in waiting queue)
+router.post('/tokens/:tokenId/return-later', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (req, res) => {
+  try {
+    const token = await QueueToken.findById(req.params.tokenId);
+    if (!token) return res.status(404).json({ success: false, message: 'Queue token not found.' });
+
+    if (req.user.role === 'DOCTOR' && String(token.doctorId) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Cannot defer another doctor token.' });
+    }
+    if (!['CALLED', 'BOOKED', 'CHECKED_IN'].includes(token.status)) {
+      return res.status(400).json({ success: false, message: `Cannot defer token in ${token.status} state.` });
+    }
+
+    const reason = (req.body?.reason || 'Patient requested / stepped away temporarily').trim();
+    token.status = 'CHECKED_IN';
+    token.deferredCount = (token.deferredCount || 0) + 1;
+    token.lastDeferredAt = new Date();
+    token.skipReason = reason;
+    await token.save();
+
+    if (token.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(token.opdVisitId, { status: 'WAITING' });
+    }
+    await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Waiting for Doctor' });
+
+    const session = await QueueSession.findById(token.queueSessionId);
+    if (session && String(session.currentServingTokenId) === String(token._id)) {
+      session.currentServingToken = null;
+      session.currentServingTokenId = null;
+      await session.save();
+    }
+
+    await createAuditLog(
+      req.user.id,
+      req.user.role,
+      'QUEUE_TOKEN_RETURN_LATER',
+      'QueueToken',
+      token._id,
+      'Success',
+      `Deferred token ${token.displayToken} (return later): ${reason}`
+    );
+
+    await createQueueNotification({
+      userId: token.userId,
+      recipientRole: 'PATIENT',
+      title: `Token ${token.displayToken} Held for Return Later`,
+      message: `Your token ${token.displayToken} remains active in queue (${reason}). You will be called next when ready.`,
+      type: 'Info',
+      actionUrl: '/patient'
+    });
+
+    const io = req.app.get('io');
+    const snapshot = await broadcastQueueUpdates(io, token.queueSessionId);
+
+    res.json({ success: true, message: `Token ${token.displayToken} moved to return-later waiting pool.`, data: { token, snapshot } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 14D. Mark Patient Absent Explicitly
+router.post('/tokens/:tokenId/absent', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (req, res) => {
+  try {
+    const token = await QueueToken.findById(req.params.tokenId);
+    if (!token) return res.status(404).json({ success: false, message: 'Queue token not found.' });
+
+    if (req.user.role === 'DOCTOR' && String(token.doctorId) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Cannot mark absent for another doctor token.' });
+    }
+    if (!['CALLED', 'BOOKED', 'CHECKED_IN'].includes(token.status)) {
+      return res.status(400).json({ success: false, message: `Cannot mark absent from ${token.status} state.` });
+    }
+
+    const reason = (req.body?.reason || 'Patient did not report when called').trim();
+    token.status = 'ABSENT';
+    token.absentReason = reason;
+    token.absentAt = new Date();
+    await token.save();
+
+    if (token.opdVisitId) {
+      await OpdVisit.findByIdAndUpdate(token.opdVisitId, { status: 'ABSENT' });
+    }
+    await Patient.findByIdAndUpdate(token.patientId, { currentStatus: 'Absent' });
+
+    const session = await QueueSession.findById(token.queueSessionId);
+    if (session && String(session.currentServingTokenId) === String(token._id)) {
+      session.currentServingToken = null;
+      session.currentServingTokenId = null;
+      await session.save();
+    }
+
+    await createAuditLog(
+      req.user.id,
+      req.user.role,
+      'QUEUE_TOKEN_ABSENT',
+      'QueueToken',
+      token._id,
+      'Success',
+      `Marked token ${token.displayToken} absent: ${reason}`
+    );
+
+    const io = req.app.get('io');
+    const snapshot = await broadcastQueueUpdates(io, token.queueSessionId);
+
+    res.json({ success: true, message: `Token ${token.displayToken} marked absent.`, data: { token, snapshot } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

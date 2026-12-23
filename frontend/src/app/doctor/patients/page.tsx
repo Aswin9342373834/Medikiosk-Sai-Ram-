@@ -33,17 +33,52 @@ export default function DoctorPatientsQueuePage() {
   };
 
   useEffect(() => {
+    let doctorUserId = '';
+    if (typeof window !== 'undefined') {
+      const token = localStorage.getItem('token');
+      const userStr = localStorage.getItem('user');
+      if (!token || !userStr) {
+        router.push('/login');
+        return;
+      }
+      try {
+        const u = JSON.parse(userStr);
+        if (u.role && u.role !== 'DOCTOR') {
+          if (u.role === 'ADMIN') router.push('/admin');
+          else router.push('/patient');
+          return;
+        }
+        doctorUserId = u.id || u._id || '';
+      } catch (e) {
+        router.push('/login');
+        return;
+      }
+    }
+
     fetchQueue();
 
     const socket = getSocket();
-    socket.on('new-patient', () => fetchQueue());
-    socket.on('red-flag-alert', () => fetchQueue());
-    socket.on('consultation-completed', () => fetchQueue());
+    const joinDoctorRooms = () => {
+      if (doctorUserId) {
+        socket.emit('join-doctor-room', doctorUserId);
+      }
+      socket.emit('join-doctors-room');
+    };
+    const handleRefresh = () => fetchQueue();
+
+    joinDoctorRooms();
+    socket.on('connect', joinDoctorRooms);
+    socket.on('new-patient', handleRefresh);
+    socket.on('red-flag-alert', handleRefresh);
+    socket.on('consultation-completed', handleRefresh);
+    socket.on('queue-doctor-update', handleRefresh);
 
     return () => {
-      socket.off('new-patient');
-      socket.off('red-flag-alert');
-      socket.off('consultation-completed');
+      socket.off('connect', joinDoctorRooms);
+      socket.off('new-patient', handleRefresh);
+      socket.off('red-flag-alert', handleRefresh);
+      socket.off('consultation-completed', handleRefresh);
+      socket.off('queue-doctor-update', handleRefresh);
     };
   }, []);
 

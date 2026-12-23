@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const medicalDocumentSchema = new mongoose.Schema({
   patientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient', required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  opdVisitId: { type: mongoose.Schema.Types.ObjectId, ref: 'OpdVisit', default: null, index: true },
 
   filename: { type: String, required: true },
   fileType: { type: String },
@@ -36,6 +37,9 @@ const medicalDocumentSchema = new mongoose.Schema({
   ocrConfidence: { type: Number, default: 0 },
   ocrProvider: { type: String, default: 'Development OCR mode' },
   ocrText: { type: String, default: '' },
+  rawOcrText: { type: String, default: '' },
+  correctedOcrText: { type: String, default: '' },
+  needsManualReview: { type: Boolean, default: false },
 
   // AI extraction state
   aiStatus: {
@@ -64,11 +68,20 @@ const medicalDocumentSchema = new mongoose.Schema({
     doctor: String,
     date: Date
   },
+  rawExtractedData: { type: mongoose.Schema.Types.Mixed, default: null },
+  correctedExtractedData: { type: mongoose.Schema.Types.Mixed, default: null },
+  extractedPatientDetails: {
+    name: { type: String, default: '' },
+    age: { type: String, default: '' },
+    gender: { type: String, default: '' },
+    opNumber: { type: String, default: '' },
+    reportDate: { type: String, default: '' }
+  },
 
   // Doctor review and report visibility (MANDATORY ACCESS CONTROL)
   reviewStatus: {
     type: String,
-    enum: ['Pending', 'Reviewed', 'Rejected'],
+    enum: ['Pending', 'Reviewed', 'Verified', 'Rejected', 'Reupload Requested'],
     default: 'Pending'
   },
   visibility: {
@@ -76,6 +89,9 @@ const medicalDocumentSchema = new mongoose.Schema({
     enum: ['Private', 'Released'],
     default: 'Private' // Secure by default: patient cannot view until doctor releases
   },
+  rejectionReason: { type: String, default: '' },
+  reuploadRequested: { type: Boolean, default: false },
+  reuploadReason: { type: String, default: '' },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   reviewedAt: { type: Date }
 }, { timestamps: true });

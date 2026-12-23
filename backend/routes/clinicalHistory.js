@@ -6,7 +6,7 @@ const Notification = require('../models/Notification');
 const OpdVisit = require('../models/OpdVisit');
 const Consent = require('../models/Consent');
 const ollamaService = require('../services/ollamaService');
-const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
+const { authenticateUser, requireRole, createAuditLog, isDoctorAuthorizedForPatient } = require('../middleware/auth');
 
 // Submit Clinical History (Patient or Kiosk)
 router.post('/submit-history', authenticateUser, requireRole(['PATIENT']), async (req, res) => {
@@ -134,12 +134,11 @@ router.post('/submit-history', authenticateUser, requireRole(['PATIENT']), async
       await createAuditLog(userId, 'SYSTEM', 'AI_PROCESSING_FAILED', 'ClinicalHistory', clinicalHistory._id, 'Failure', aiErr.message);
     }
 
-    // Real-time notification & Socket.io broadcast
+    // Scoped Real-time notification & Socket.IO broadcast
     const io = req.app.get('io');
     if (io) {
       const hasRedFlag = clinicalHistory.redFlags && clinicalHistory.redFlags.length > 0;
-
-      io.emit('new-patient', {
+      const newPatPayload = {
         id: clinicalHistory._id,
         patientId: patient._id,
         patientName: patient.name,
@@ -149,10 +148,13 @@ router.post('/submit-history', authenticateUser, requireRole(['PATIENT']), async
         redFlags: clinicalHistory.redFlags,
         status: 'Waiting for Doctor',
         submittedAt: clinicalHistory.createdAt
-      });
+      };
+
+      io.to('doctors-room').emit('new-patient', newPatPayload);
+      io.to('admin-queue-room').emit('queue-admin-update', { type: 'HISTORY_SUBMITTED', patientId: patient._id });
 
       if (hasRedFlag) {
-        io.emit('red-flag-alert', {
+        io.to('doctors-room').emit('red-flag-alert', {
           patientName: patient.name,
           patientId: patient._id,
           redFlags: clinicalHistory.redFlags,
@@ -201,9 +203,15 @@ router.get('/patient/:patientId', authenticateUser, async (req, res) => {
     const history = await ClinicalHistory.findOne({ patientId: req.params.patientId }).sort({ createdAt: -1 });
     if (!history) return res.status(404).json({ success: false, message: 'No clinical history found' });
 
-    // Ensure patients can only view their own history
+    // Ensure patients can only view their own history, and doctors only authorized patients
     if (req.user.role === 'PATIENT' && history.userId.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Unauthorized' });
+    }
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, req.params.patientId);
+      if (!authorized) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient assigned to another clinician.' });
+      }
     }
 
     res.json({ success: true, data: history });
@@ -218,6 +226,11 @@ router.patch('/:id/review', authenticateUser, requireRole(['DOCTOR']), async (re
     const { doctorReviewStatus, doctorNotes, editedSummary } = req.body;
     const history = await ClinicalHistory.findById(req.params.id);
     if (!history) return res.status(404).json({ success: false, message: 'History record not found' });
+
+    const authorized = await isDoctorAuthorizedForPatient(req.user.id, history.patientId);
+    if (!authorized) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Patient assigned to another clinician.' });
+    }
 
     history.doctorReviewStatus = doctorReviewStatus || 'Accepted';
     if (doctorNotes) history.doctorNotes = doctorNotes;

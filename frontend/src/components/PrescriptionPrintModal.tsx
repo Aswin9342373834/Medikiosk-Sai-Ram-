@@ -7,15 +7,19 @@ import api from '@/lib/api';
 interface PrescriptionPrintModalProps {
   prescription: any;
   patient?: any;
+  isDraftPreview?: boolean;
   onClose: () => void;
 }
 
 export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
   prescription,
   patient,
+  isDraftPreview = false,
   onClose
 }) => {
   const [layout, setLayout] = useState<'80MM' | 'A4'>('A4');
+  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [downloadErr, setDownloadErr] = useState<string>('');
 
   if (!prescription) return null;
 
@@ -59,40 +63,29 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
     window.print();
   };
 
-  const handleDownload = () => {
-    const lines = [
-      hospitalName,
-      hospitalAddress,
-      '========================================',
-      `Doctor: ${docName}${docQual ? ` (${docQual})` : ''}`,
-      `Department: ${deptName}`,
-      `Date: ${consultDate}`,
-      `Patient: ${patName} (${patAge} yrs / ${patGender})`,
-      `OP Number: ${opNumber} | Queue Token: ${tokenNumber}`,
-      `Diagnosis: ${prescription.diagnosis || 'Clinical OPD Consultation'}`,
-      '----------------------------------------',
-      'PRESCRIBED MEDICINES:',
-      ...items.map((item: any, i: number) => {
-        const sched = formatSchedule(item);
-        const timing = item.foodTiming || item.instructions || 'After food';
-        return `${i + 1}. ${item.medicine} ${item.strength || ''} | ${item.dosage} | ${item.route || 'Oral'} | ${sched} (${item.frequency}) | ${timing} | ${item.duration}${item.quantity ? ` | Qty: ${item.quantity}` : ''}${item.specialInstructions ? ` | Note: ${item.specialInstructions}` : ''}`;
-      }),
-      '----------------------------------------',
-      `General Advice: ${prescription.generalAdvice || 'Follow physician advice'}`,
-      `Follow-up: ${prescription.followUp || 'As advised'}`,
-      prescription.digitalSignature?.documentHash
-        ? `Digital Verification (SHA-256): ${prescription.digitalSignature.documentHash}`
-        : '',
-      '========================================'
-    ].filter(Boolean);
+  const isDraft = isDraftPreview || ['Draft', 'DRAFT'].includes(prescription.status);
 
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `MediKiosk_Rx_${opNumber !== '—' ? opNumber : prescription._id || 'receipt'}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleDownload = async () => {
+    if (isDraft || !prescription?._id || prescription._id === 'DRAFT-PREVIEW') {
+      setDownloadErr('Finalize the prescription first to download the official verified PDF.');
+      return;
+    }
+    setDownloadErr('');
+    setDownloadingPdf(true);
+    try {
+      const { url } = await api.downloadPrescriptionPdf(prescription._id, layout);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `MediKiosk_Rx_${opNumber !== '—' ? opNumber : prescription._id}_${layout}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err: any) {
+      setDownloadErr(err.message || 'Unable to download PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   return (
@@ -143,13 +136,20 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {downloadErr && (
+              <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                {downloadErr}
+              </span>
+            )}
             <button
               type="button"
+              disabled={downloadingPdf || isDraft}
               onClick={handleDownload}
-              className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5"
+              title={isDraft ? 'Finalize prescription before downloading official PDF' : `Download ${layout} PDF`}
+              className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download</span>
+              <span>{downloadingPdf ? 'PDF...' : isDraft ? 'Draft (No PDF)' : `Download ${layout} PDF`}</span>
             </button>
             <button
               type="button"

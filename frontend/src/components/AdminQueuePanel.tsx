@@ -9,7 +9,8 @@ import {
   RefreshCw,
   CheckCircle2,
   ClipboardList,
-  ShieldAlert
+  ShieldAlert,
+  QrCode
 } from 'lucide-react';
 
 export function AdminQueuePanel() {
@@ -24,8 +25,28 @@ export function AdminQueuePanel() {
   const [reason, setReason] = useState<string>('');
   const [receipt, setReceipt] = useState<any>(null);
   const [error, setError] = useState<string>('');
+  const [sessionBanner, setSessionBanner] = useState<string>('');
+  const [sessionForm, setSessionForm] = useState<{
+    doctorId: string;
+    sessionName: string;
+    sessionStart: string;
+    sessionEnd: string;
+    maxCapacity: number;
+  }>({
+    doctorId: '',
+    sessionName: 'Morning OPD',
+    sessionStart: '09:00',
+    sessionEnd: '13:00',
+    maxCapacity: 50
+  });
+  const [creatingSession, setCreatingSession] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [bookingLoading, setBookingLoading] = useState<boolean>(false);
+  const [qrInput, setQrInput] = useState<string>('');
+  const [qrScanning, setQrScanning] = useState<boolean>(false);
+  const [qrResult, setQrResult] = useState<any>(null);
+  const [qrError, setQrError] = useState<string>('');
+  const [qrCheckInMsg, setQrCheckInMsg] = useState<string>('');
 
   const loadQueueData = useCallback(async () => {
     setLoading(true);
@@ -66,6 +87,12 @@ export function AdminQueuePanel() {
 
     socket.on('connect', onConnect);
     socket.on('queue-admin-update', onAdminUpdate);
+    socket.on('patient-checked-in', onAdminUpdate);
+    socket.on('queue-token-created', onAdminUpdate);
+    socket.on('queue-token-called', onAdminUpdate);
+    socket.on('queue-updated', onAdminUpdate);
+    socket.on('consultation-completed', onAdminUpdate);
+    socket.on('clinical-report-finalized', onAdminUpdate);
     if (socket.connected) {
       joinAdmin();
     }
@@ -73,8 +100,52 @@ export function AdminQueuePanel() {
     return () => {
       socket.off('connect', onConnect);
       socket.off('queue-admin-update', onAdminUpdate);
+      socket.off('patient-checked-in', onAdminUpdate);
+      socket.off('queue-token-created', onAdminUpdate);
+      socket.off('queue-token-called', onAdminUpdate);
+      socket.off('queue-updated', onAdminUpdate);
+      socket.off('consultation-completed', onAdminUpdate);
+      socket.off('clinical-report-finalized', onAdminUpdate);
     };
   }, [loadQueueData]);
+
+  const handleScanPatientQr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qrInput.trim()) return;
+    setQrScanning(true);
+    setQrError('');
+    setQrCheckInMsg('');
+    setQrResult(null);
+    try {
+      const res = await api.verifyScanQr(qrInput.trim());
+      if (res.success) {
+        setQrResult(res.data);
+        if (res.data?.patient) {
+          const fullPat = patients.find((p) => String(p._id) === String(res.data.patient._id));
+          if (fullPat) setSelectedPatient(fullPat);
+        }
+      }
+    } catch (err: any) {
+      setQrError(err.message || 'QR verification failed.');
+    } finally {
+      setQrScanning(false);
+    }
+  };
+
+  const handleQrCounterCheckIn = async () => {
+    if (!qrInput.trim()) return;
+    setQrError('');
+    setQrCheckInMsg('');
+    try {
+      const res = await api.qrCheckIn({ qrPayload: qrInput.trim() });
+      if (res.success) {
+        setQrCheckInMsg(res.message || 'Patient checked in via QR.');
+        await loadQueueData();
+      }
+    } catch (err: any) {
+      setQrError(err.message || 'Check-in failed.');
+    }
+  };
 
   const handleSearchPatients = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,10 +185,115 @@ export function AdminQueuePanel() {
     }
   };
 
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionForm.doctorId) {
+      setError('Select a doctor before creating an OPD session.');
+      return;
+    }
+    setCreatingSession(true);
+    setError('');
+    setSessionBanner('');
+    try {
+      const res = await api.createQueueSession({
+        doctorId: sessionForm.doctorId,
+        clinicDate,
+        sessionName: sessionForm.sessionName,
+        sessionStart: sessionForm.sessionStart,
+        sessionEnd: sessionForm.sessionEnd,
+        maxCapacity: Number(sessionForm.maxCapacity) || 50
+      });
+      if (res.success) {
+        setSessionBanner(`OPD session active: ${res.data?.sessionName} (${res.data?.tokenPrefix || 'OP'}) for ${clinicDate}.`);
+        await loadQueueData();
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to create OPD session.');
+    } finally {
+      setCreatingSession(false);
+    }
+  };
+
   const summary = overview?.summary || {};
 
   return (
     <div className="space-y-6">
+      {/* Create / Open Doctor OPD Session */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div>
+          <h3 className="text-base font-black text-slate-900">Configure OPD Queue Session</h3>
+          <p className="text-xs text-slate-500">Initialize or verify a doctor&apos;s queue session before patient online or counter bookings.</p>
+        </div>
+        {sessionBanner && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
+            {sessionBanner}
+          </div>
+        )}
+        <form onSubmit={handleCreateSession} className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end text-xs">
+          <div className="sm:col-span-2">
+            <label className="block font-bold text-slate-700 mb-1">Doctor *</label>
+            <select
+              required
+              value={sessionForm.doctorId}
+              onChange={(e) => setSessionForm((p) => ({ ...p, doctorId: e.target.value }))}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+            >
+              <option value="">Select approved doctor...</option>
+              {doctors.map((doc) => (
+                <option key={doc._id} value={doc.userId?._id || doc.userId}>
+                  {doc.name} ({doc.department})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Session Name</label>
+            <select
+              value={sessionForm.sessionName}
+              onChange={(e) => setSessionForm((p) => ({ ...p, sessionName: e.target.value }))}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+            >
+              <option value="Morning OPD">Morning OPD</option>
+              <option value="Evening OPD">Evening OPD</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Timing</label>
+            <div className="flex gap-1">
+              <input
+                type="time"
+                value={sessionForm.sessionStart}
+                onChange={(e) => setSessionForm((p) => ({ ...p, sessionStart: e.target.value }))}
+                className="w-full px-2 py-2 border border-slate-300 rounded-xl"
+              />
+              <input
+                type="time"
+                value={sessionForm.sessionEnd}
+                onChange={(e) => setSessionForm((p) => ({ ...p, sessionEnd: e.target.value }))}
+                className="w-full px-2 py-2 border border-slate-300 rounded-xl"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Capacity</label>
+            <input
+              type="number"
+              min={5}
+              max={200}
+              value={sessionForm.maxCapacity}
+              onChange={(e) => setSessionForm((p) => ({ ...p, maxCapacity: Number(e.target.value) || 50 }))}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={creatingSession}
+            className="py-2.5 bg-[#1e40af] hover:bg-blue-800 text-white font-bold rounded-xl disabled:opacity-50"
+          >
+            {creatingSession ? 'Opening...' : 'Open Session'}
+          </button>
+        </form>
+      </div>
       {/* Queue Overview KPIs */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-5">
         <div className="flex flex-wrap justify-between items-center gap-3">
@@ -161,6 +337,73 @@ export function AdminQueuePanel() {
             <span className="text-2xl font-black text-indigo-900">{summary.avgWaitMinutes ?? 10}m</span>
           </div>
         </div>
+      </div>
+
+      {/* Staff QR Scanner & Quick Check-In Verification */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <div>
+            <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <QrCode className="w-5 h-5 text-[#1e40af]" />
+              <span>Counter QR Verification &amp; Entrance Check-In</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Scan or verify a patient&apos;s MediKiosk Identity QR pass to view active OP tokens or perform desk check-in.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleScanPatientQr} className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={qrInput}
+            onChange={(e) => setQrInput(e.target.value)}
+            placeholder='Paste scanned QR payload JSON or MKQR-... token'
+            className="flex-1 min-w-[260px] px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono outline-none focus:ring-2 focus:ring-hospital-500"
+          />
+          <button
+            type="submit"
+            disabled={qrScanning || !qrInput.trim()}
+            className="px-4 py-2 bg-[#1e40af] hover:bg-blue-800 text-white text-xs font-bold rounded-xl disabled:opacity-50"
+          >
+            {qrScanning ? 'Verifying...' : 'Verify Patient QR'}
+          </button>
+          <button
+            type="button"
+            disabled={!qrInput.trim()}
+            onClick={handleQrCounterCheckIn}
+            className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl disabled:opacity-50"
+          >
+            QR Check-In Patient
+          </button>
+        </form>
+
+        {qrError && (
+          <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">{qrError}</div>
+        )}
+        {qrCheckInMsg && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">{qrCheckInMsg}</div>
+        )}
+        {qrResult && (
+          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+            <div className="flex flex-wrap justify-between gap-2">
+              <strong className="text-slate-900 text-sm">
+                {qrResult.patient?.name} ({qrResult.patient?.age}y / {qrResult.patient?.gender})
+              </strong>
+              <span className="text-slate-500 font-mono">ABHA: {qrResult.patient?.abhaId}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(qrResult.activeTokens || []).map((t: any) => (
+                <span key={t._id} className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-900 font-bold">
+                  {t.displayToken} • {t.departmentName} • {t.status}
+                </span>
+              ))}
+              {(qrResult.activeTokens || []).length === 0 && (
+                <span className="text-slate-500">No active OP queue tokens today.</span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Hospital Counter Booking */}

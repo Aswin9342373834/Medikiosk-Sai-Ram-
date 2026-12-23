@@ -66,6 +66,11 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
     socket.on('connect', onConnect);
     socket.on('queue-doctor-update', onUpdate);
     socket.on('queue-session-update', onUpdate);
+    socket.on('queue-token-created', onUpdate);
+    socket.on('patient-checked-in', onUpdate);
+    socket.on('queue-token-called', onUpdate);
+    socket.on('queue-updated', onUpdate);
+    socket.on('consultation-completed', onUpdate);
 
     if (socket.connected) {
       joinRooms();
@@ -75,6 +80,11 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
       socket.off('connect', onConnect);
       socket.off('queue-doctor-update', onUpdate);
       socket.off('queue-session-update', onUpdate);
+      socket.off('queue-token-created', onUpdate);
+      socket.off('patient-checked-in', onUpdate);
+      socket.off('queue-token-called', onUpdate);
+      socket.off('queue-updated', onUpdate);
+      socket.off('consultation-completed', onUpdate);
     };
   }, [snapshot?.session?._id, fetchDoctorQueue]);
 
@@ -133,16 +143,50 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
     }
   };
 
-  const handleSkip = async (token: any, reasonText = 'Patient absent when called') => {
+  const handleSkip = async (token: any, reasonText = 'Skipped by doctor') => {
     setActionLoading(true);
     setError('');
     setBanner('');
     try {
       await api.skipQueueToken(token._id, reasonText);
-      setBanner(`Marked ${token.displayToken} as skipped/absent.`);
+      setBanner(`Marked ${token.displayToken} as skipped (${reasonText}).`);
       await fetchDoctorQueue();
     } catch (err: any) {
       setError(err.message || 'Failed to skip token.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleReturnLater = async (token: any) => {
+    setActionLoading(true);
+    setError('');
+    setBanner('');
+    try {
+      const res = await api.returnLaterQueueToken(token._id, 'Patient deferred — return later');
+      if (res.success) {
+        setBanner(res.message || `Token ${token.displayToken} moved to return-later waiting pool.`);
+        await fetchDoctorQueue();
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to defer token.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleMarkAbsent = async (token: any) => {
+    setActionLoading(true);
+    setError('');
+    setBanner('');
+    try {
+      const res = await api.markAbsentQueueToken(token._id, 'Patient absent when called');
+      if (res.success) {
+        setBanner(res.message || `Token ${token.displayToken} marked absent.`);
+        await fetchDoctorQueue();
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to mark absent.');
     } finally {
       setActionLoading(false);
     }
@@ -289,11 +333,20 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                 <button
                   type="button"
                   disabled={actionLoading}
-                  onClick={() => handleSkip(currentToken)}
+                  onClick={() => handleReturnLater(currentToken)}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Return Later</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => handleMarkAbsent(currentToken)}
                   className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
                 >
                   <SkipForward className="w-3.5 h-3.5" />
-                  <span>Mark Absent / Skip</span>
+                  <span>Mark Absent</span>
                 </button>
               </>
             )}
@@ -375,8 +428,15 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                     {w.displayToken}
                   </span>
                   <div>
-                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-2">
+                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-2 flex-wrap">
                       <span>{w.patientId?.name || 'Patient'}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                        w.status === 'CHECKED_IN'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {w.status}
+                      </span>
                       {w.priorityLevel !== 'NORMAL' && (
                         <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-black">
                           {w.priorityLevel}
@@ -421,7 +481,15 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
                   <button
                     type="button"
                     disabled={actionLoading}
-                    onClick={() => handleSkip(w, 'Patient absent')}
+                    onClick={() => handleReturnLater(w)}
+                    className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold rounded-xl"
+                  >
+                    Return Later
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleMarkAbsent(w)}
                     className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-xl"
                   >
                     Absent
@@ -440,6 +508,65 @@ export function DoctorQueuePanel({ onSelectPatientForConsultation }: DoctorQueue
           </div>
         )}
       </div>
+
+      {/* Completed & Skipped/Absent Tabs/Lists */}
+      {(completedTokens.length > 0 || skippedTokens.length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+          <div className="space-y-2">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
+              Completed ({completedTokens.length})
+            </h4>
+            {completedTokens.length === 0 ? (
+              <div className="p-3 bg-slate-50 rounded-xl text-[11px] text-slate-400">No completed tokens yet.</div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-emerald-200 rounded-xl overflow-hidden max-h-48 overflow-y-auto">
+                {completedTokens.map((ct: any) => (
+                  <div key={ct._id} className="p-2.5 bg-emerald-50/40 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-mono font-black text-emerald-800 mr-2">{ct.displayToken}</span>
+                      <span className="font-bold text-slate-800">{ct.patientId?.name || 'Patient'}</span>
+                      <div className="text-[10px] text-slate-500">OP: {ct.opNumber || 'N/A'} • {ct.chiefComplaint}</div>
+                    </div>
+                    {ct.patientId?._id && onSelectPatientForConsultation && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectPatientForConsultation(ct.patientId._id)}
+                        className="px-2.5 py-1 bg-white border border-emerald-300 text-emerald-800 text-[10px] font-bold rounded-lg hover:bg-emerald-50"
+                      >
+                        Open Record
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-amber-700">
+              Skipped / Absent ({skippedTokens.length})
+            </h4>
+            {skippedTokens.length === 0 ? (
+              <div className="p-3 bg-slate-50 rounded-xl text-[11px] text-slate-400">No skipped or absent tokens.</div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-amber-200 rounded-xl overflow-hidden max-h-48 overflow-y-auto">
+                {skippedTokens.map((st: any) => (
+                  <div key={st._id} className="p-2.5 bg-amber-50/40 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-mono font-black text-amber-800 mr-2">{st.displayToken}</span>
+                      <span className="font-bold text-slate-800">{st.patientId?.name || 'Patient'}</span>
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black">{st.status}</span>
+                      <div className="text-[10px] text-slate-500">
+                        Reason: {st.absentReason || st.skipReason || 'Not present'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Existing OPD Registered Patients (Preserved & Unified) */}
       {existingOpdPatients.length > 0 && (

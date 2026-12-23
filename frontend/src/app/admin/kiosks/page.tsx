@@ -49,18 +49,28 @@ export default function AdminKiosksPage() {
             </div>
           </div>
 
-          <Link
-            href="/admin"
-            className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5"
-          >
-            <span>Admin Dashboard</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={fetchKiosks}
+              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Refresh</span>
+            </button>
+            <Link
+              href="/admin"
+              className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5"
+            >
+              <span>Admin Dashboard</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 flex-1 w-full space-y-6">
-        
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border-2 border-slate-200 shadow-sm">
             <span className="text-xs font-bold text-slate-400 uppercase">Total Terminals</span>
@@ -69,7 +79,9 @@ export default function AdminKiosksPage() {
 
           <div className="bg-white p-5 rounded-2xl border-2 border-slate-200 shadow-sm">
             <span className="text-xs font-bold text-slate-400 uppercase">Operational Status</span>
-            <div className="text-3xl font-black text-emerald-700">100% Online</div>
+            <div className="text-3xl font-black text-emerald-700">
+              {kiosks.filter((k) => k.status === 'Online').length}/{kiosks.length} Online
+            </div>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border-2 border-slate-200 shadow-sm">
@@ -122,8 +134,8 @@ export default function AdminKiosksPage() {
               </div>
 
               <div className="pt-2 flex justify-between items-center text-xs text-slate-500">
-                <span>Today's Sessions: <strong>{kiosk.todayUsage || 42}</strong></span>
-                <span>Uptime: <strong>99.9%</strong></span>
+                <span>Today&apos;s Sessions: <strong>{kiosk.todayUsage ?? 0}</strong></span>
+                <span>Department: <strong>{kiosk.department || 'General'}</strong></span>
               </div>
             </div>
           ))}

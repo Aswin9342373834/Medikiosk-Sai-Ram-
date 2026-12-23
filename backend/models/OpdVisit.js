@@ -23,6 +23,9 @@ const opdVisitSchema = new mongoose.Schema({
   
   tokenNumber: { type: String, required: true },
   opNumber: { type: String, required: true },
+  queueTokenId: { type: mongoose.Schema.Types.ObjectId, ref: 'QueueToken', default: null },
+  chiefComplaint: { type: String, default: '' },
+  visitDate: { type: String, default: () => new Date().toISOString().slice(0, 10) },
   
   // OPD Visit Lifecycle States
   status: {
@@ -30,13 +33,18 @@ const opdVisitSchema = new mongoose.Schema({
     enum: [
       'NEW',
       'REGISTERED',
+      'BOOKED',
+      'CHECKED_IN',
       'WAITING',
+      'CALLED',
       'HISTORY_IN_PROGRESS',
       'HISTORY_COMPLETED',
       'DOCUMENT_REVIEW',
       'READY_FOR_DOCTOR',
       'IN_CONSULTATION',
-      'COMPLETED'
+      'COMPLETED',
+      'CANCELLED',
+      'ABSENT'
     ],
     default: 'REGISTERED'
   },
@@ -47,23 +55,31 @@ const opdVisitSchema = new mongoose.Schema({
   
   // Timestamps for operational KPIs
   registeredAt: { type: Date, default: Date.now },
+  checkInTime: { type: Date },
+  calledTime: { type: Date },
   historyStartedAt: { type: Date },
   historyCompletedAt: { type: Date },
   consultationStartedAt: { type: Date },
+  consultationEndTime: { type: Date },
   completedAt: { type: Date }
 }, { timestamps: true });
 
 // Transition Map for state transitions
 opdVisitSchema.statics.ALLOWED_TRANSITIONS = {
-  'NEW': ['REGISTERED'],
-  'REGISTERED': ['WAITING'],
-  'WAITING': ['HISTORY_IN_PROGRESS', 'READY_FOR_DOCTOR'],
+  'NEW': ['REGISTERED', 'BOOKED'],
+  'REGISTERED': ['WAITING', 'CHECKED_IN', 'READY_FOR_DOCTOR', 'IN_CONSULTATION', 'CANCELLED'],
+  'BOOKED': ['CHECKED_IN', 'WAITING', 'CALLED', 'IN_CONSULTATION', 'CANCELLED', 'ABSENT'],
+  'CHECKED_IN': ['WAITING', 'CALLED', 'IN_CONSULTATION', 'CANCELLED', 'ABSENT'],
+  'WAITING': ['HISTORY_IN_PROGRESS', 'READY_FOR_DOCTOR', 'CALLED', 'IN_CONSULTATION', 'CANCELLED', 'ABSENT'],
+  'CALLED': ['IN_CONSULTATION', 'WAITING', 'CANCELLED', 'ABSENT'],
   'HISTORY_IN_PROGRESS': ['HISTORY_COMPLETED', 'WAITING'],
   'HISTORY_COMPLETED': ['READY_FOR_DOCTOR', 'DOCUMENT_REVIEW'],
   'DOCUMENT_REVIEW': ['READY_FOR_DOCTOR'],
-  'READY_FOR_DOCTOR': ['IN_CONSULTATION'],
-  'IN_CONSULTATION': ['COMPLETED', 'READY_FOR_DOCTOR'],
-  'COMPLETED': []
+  'READY_FOR_DOCTOR': ['IN_CONSULTATION', 'CALLED'],
+  'IN_CONSULTATION': ['COMPLETED', 'READY_FOR_DOCTOR', 'WAITING'],
+  'COMPLETED': [],
+  'CANCELLED': [],
+  'ABSENT': ['WAITING', 'CHECKED_IN']
 };
 
 opdVisitSchema.methods.canTransitionTo = function(newStatus) {

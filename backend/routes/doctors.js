@@ -10,7 +10,8 @@ const OpdVisit = require('../models/OpdVisit');
 const Consent = require('../models/Consent');
 const Doctor = require('../models/Doctor');
 const QueueToken = require('../models/QueueToken');
-const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
+const ClinicalReport = require('../models/ClinicalReport');
+const { authenticateUser, requireRole, createAuditLog, isDoctorAuthorizedForPatient } = require('../middleware/auth');
 
 // Doctor Patient Queue
 router.get('/queue', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (req, res) => {
@@ -72,21 +73,36 @@ router.get('/queue', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (
       return new Date(b.submittedAt) - new Date(a.submittedAt);
     });
 
-    // Also include active QueueToken patients assigned to this doctor who haven't submitted ClinicalHistory yet
-    const historyPatientSet = new Set(patientIds.map((id) => id.toString()));
+    // Filter queue: show patients assigned to this doctor OR unassigned walk-in patients,
+    // excluding patients assigned exclusively to a different doctor when caller is DOCTOR
     const activeTokens = await QueueToken.find({
-      doctorId: req.user.id,
+      ...(req.user.role === 'DOCTOR' ? { doctorId: req.user.id } : {}),
       status: { $in: ['BOOKED', 'CHECKED_IN', 'CALLED', 'IN_CONSULTATION'] }
     })
       .populate('patientId')
       .populate('opdVisitId')
       .sort({ tokenNumber: 1 });
 
+    let filteredQueue = queue;
+    if (req.user.role === 'DOCTOR') {
+      const checks = await Promise.all(
+        queue.map(async (item) => ({
+          item,
+          allowed: item.patientId ? await isDoctorAuthorizedForPatient(req.user.id, item.patientId) : false
+        }))
+      );
+      filteredQueue = checks.filter((c) => c.allowed).map((c) => c.item);
+    }
+
+    const includedPatientSet = new Set(
+      filteredQueue.map((q) => q.patientId?.toString()).filter(Boolean)
+    );
+
     const tokenOnlyEntries = [];
     for (const tok of activeTokens) {
       const p = tok.patientId;
-      if (!p || historyPatientSet.has(p._id.toString())) continue;
-      historyPatientSet.add(p._id.toString());
+      if (!p || includedPatientSet.has(p._id.toString())) continue;
+      includedPatientSet.add(p._id.toString());
       tokenOnlyEntries.push({
         id: tok._id,
         queueTokenId: tok._id,
@@ -113,7 +129,7 @@ router.get('/queue', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (
       });
     }
 
-    const unifiedQueue = [...queue, ...tokenOnlyEntries].sort((a, b) => {
+    const unifiedQueue = [...filteredQueue, ...tokenOnlyEntries].sort((a, b) => {
       if (a.priority === 'URGENT' && b.priority !== 'URGENT') return -1;
       if (b.priority === 'URGENT' && a.priority !== 'URGENT') return 1;
       return new Date(b.submittedAt) - new Date(a.submittedAt);
@@ -129,16 +145,35 @@ router.get('/queue', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (
 router.get('/patient-details/:patientId', authenticateUser, requireRole(['DOCTOR', 'ADMIN']), async (req, res) => {
   try {
     const { patientId } = req.params;
+    if (req.user.role === 'DOCTOR') {
+      const authorized = await isDoctorAuthorizedForPatient(req.user.id, patientId);
+      if (!authorized) {
+        await createAuditLog(req.user.id, 'DOCTOR', 'ACCESS_DENIED', 'Patient', patientId, 'Failure', 'Cross-doctor dossier access denied');
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient records assigned to another clinician.' });
+      }
+    }
+
     const patient = await Patient.findById(patientId);
     if (!patient) return res.status(404).json({ success: false, message: 'Patient not found' });
 
     const history = await ClinicalHistory.findOne({ patientId }).sort({ createdAt: -1 });
-    const documents = await MedicalDocument.find({ patientId }).sort({ uploadedAt: -1 });
+    const documents = await MedicalDocument.find({ patientId })
+      .populate('reviewedBy', 'firstName lastName role')
+      .sort({ uploadedAt: -1 });
     const investigations = await Investigation.find({ patientId }).sort({ orderedDate: -1 });
-    const prescriptions = await Prescription.find({ patientId }).sort({ date: -1 });
-    const consultations = await Consultation.find({ patientId }).sort({ consultationDate: -1 });
+    const prescriptions = await Prescription.find({ patientId })
+      .populate('doctorId', 'firstName lastName role')
+      .sort({ date: -1 });
+    const consultations = await Consultation.find({ patientId })
+      .populate('doctorId', 'firstName lastName role')
+      .sort({ consultationDate: -1 });
     const opdVisit = await OpdVisit.findOne({ patientId }).populate('departmentId').sort({ createdAt: -1 });
     const consent = await Consent.findOne({ patientId }).sort({ createdAt: -1 });
+    const clinicalReports = await ClinicalReport.find({ patientId }).sort({ updatedAt: -1 });
+    const activeQueueToken = await QueueToken.findOne({
+      patientId,
+      ...(req.user.role === 'DOCTOR' ? { doctorId: req.user.id } : {})
+    }).sort({ createdAt: -1 });
 
     // Build unified chronological medical timeline
     const timeline = [
@@ -185,7 +220,9 @@ router.get('/patient-details/:patientId', authenticateUser, requireRole(['DOCTOR
         consultations,
         timeline,
         opdVisit,
-        consent
+        consent,
+        clinicalReports,
+        activeQueueToken
       }
     });
   } catch (error) {
@@ -193,11 +230,38 @@ router.get('/patient-details/:patientId', authenticateUser, requireRole(['DOCTOR
   }
 });
 
-// Doctor Profile
+// Doctor Profile & Schedule
 router.get('/me', authenticateUser, requireRole(['DOCTOR']), async (req, res) => {
   try {
-    const doctor = await Doctor.findOne({ userId: req.user.id });
+    const doctor = await Doctor.findOne({ userId: req.user.id })
+      .populate('departmentId', 'name code clinicalMode')
+      .populate('userId', 'firstName lastName email status phone');
     res.json({ success: true, data: doctor });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Update Doctor Availability & OPD Schedule
+router.patch('/me/schedule', authenticateUser, requireRole(['DOCTOR']), async (req, res) => {
+  try {
+    const { isAvailable, opdSchedule, roomNumber } = req.body;
+    const doctor = await Doctor.findOne({ userId: req.user.id });
+    if (!doctor) return res.status(404).json({ success: false, message: 'Doctor profile not found' });
+
+    if (isAvailable !== undefined) doctor.isAvailable = Boolean(isAvailable);
+    if (roomNumber !== undefined) doctor.roomNumber = String(roomNumber).trim();
+    if (opdSchedule && typeof opdSchedule === 'object') {
+      doctor.opdSchedule = {
+        days: Array.isArray(opdSchedule.days) ? opdSchedule.days : (doctor.opdSchedule?.days || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']),
+        startTime: opdSchedule.startTime || doctor.opdSchedule?.startTime || '09:00',
+        endTime: opdSchedule.endTime || doctor.opdSchedule?.endTime || '13:00',
+        slotCapacity: Number(opdSchedule.slotCapacity) || doctor.opdSchedule?.slotCapacity || 30
+      };
+    }
+
+    await doctor.save();
+    res.json({ success: true, message: 'Doctor availability & schedule updated.', data: doctor });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

@@ -89,19 +89,35 @@ class TesseractLocalProvider extends OCRProvider {
         };
       }
 
-      const Tesseract = require('tesseract.js');
       const langPath = path.join(__dirname, '..');
+      const trainedDataPath = path.join(langPath, 'eng.traineddata.gz');
+      if (!fs.existsSync(trainedDataPath)) {
+        return {
+          text: '',
+          confidence: 0,
+          provider: this.name,
+          status: 'Low-confidence extraction',
+          error: 'Local Tesseract language pack not installed; flagged for manual physician review'
+        };
+      }
 
+      const Tesseract = require('tesseract.js');
       const ocrPromise = Tesseract.recognize(filePath, 'eng', {
         langPath: langPath,
         logger: () => {}
       });
 
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Tesseract OCR execution timed out')), 8000)
-      );
+      let timeoutId;
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Tesseract OCR execution timed out')), 8000);
+      });
 
-      const result = await Promise.race([ocrPromise, timeoutPromise]);
+      let result;
+      try {
+        result = await Promise.race([ocrPromise, timeoutPromise]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
       const text = result.data?.text?.trim() || '';
       const confidence = Math.round(result.data?.confidence || 0);
       const status = text.length > 0

@@ -41,6 +41,7 @@ describe('MediKiosk Smart OP Queue Management Suite', () => {
       QueueToken.deleteMany({}),
       OpdVisit.deleteMany({}),
       Consultation.deleteMany({}),
+      Prescription.deleteMany({}),
       AuditLog.deleteMany({}),
       Notification.deleteMany({})
     ]);

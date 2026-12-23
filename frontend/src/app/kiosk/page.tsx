@@ -12,7 +12,7 @@ import { getTranslation } from '../../lib/i18n';
 import api from '../../lib/api';
 import {
   ArrowRight, ArrowLeft, ShieldCheck, Activity, Sparkles, CheckCircle, RefreshCw,
-  Building2, Stethoscope, HeartPulse, Clock, AlertTriangle
+  Building2, Stethoscope, HeartPulse, Clock, AlertTriangle, QrCode
 } from 'lucide-react';
 
 export default function PatientKioskPage() {
@@ -22,6 +22,7 @@ export default function PatientKioskPage() {
   const [loading, setLoading] = useState<boolean>(false);
   const [submissionResult, setSubmissionResult] = useState<any>(null);
   const [departments, setDepartments] = useState<any[]>([]);
+  const [hospitalQrUrl, setHospitalQrUrl] = useState<string>('');
 
   const [formData, setFormData] = useState({
     name: '',
@@ -80,6 +81,14 @@ export default function PatientKioskPage() {
         }
       } catch (e) {
         console.warn('Failed to load departments in kiosk', e);
+      }
+      try {
+        const qrRes = await api.getHospitalEntryQr();
+        if (qrRes.success && qrRes.data?.qrDataUrl) {
+          setHospitalQrUrl(qrRes.data.qrDataUrl);
+        }
+      } catch {
+        // Non-blocking QR display
       }
     };
     fetchDepts();
@@ -325,6 +334,25 @@ export default function PatientKioskPage() {
                 <span>{t('common.continue')}</span>
                 <ArrowRight className="w-7 h-7" />
               </button>
+
+              {hospitalQrUrl && (
+                <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-center gap-4 text-left bg-slate-50 p-4 rounded-2xl">
+                  <img
+                    src={hospitalQrUrl}
+                    alt="MediKiosk Hospital Entrance Check-In QR"
+                    className="w-24 h-24 rounded-xl border border-slate-200 bg-white p-1"
+                  />
+                  <div className="space-y-1 text-xs text-slate-600 max-w-sm">
+                    <div className="font-black text-slate-900 flex items-center gap-1.5 text-sm">
+                      <QrCode className="w-4 h-4 text-[#1e40af]" />
+                      <span>Hospital Entrance QR Check-In Pass</span>
+                    </div>
+                    <p>
+                      Already booked an OP token online? Log into the Patient Portal on your phone to complete Hospital QR Check-In or display your Patient Identity QR at the counter.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

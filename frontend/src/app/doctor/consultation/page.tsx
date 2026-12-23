@@ -18,17 +18,33 @@ export default function DoctorConsultationPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string>('');
 
   // Assessment Form
   const [diagnosis, setDiagnosis] = useState<string>('');
   const [clinicalAssessment, setClinicalAssessment] = useState<string>('');
+  const [treatmentPlan, setTreatmentPlan] = useState<string>('');
   const [doctorNotes, setDoctorNotes] = useState<string>('');
   const [followUp, setFollowUp] = useState<string>('');
+  const [followUpDate, setFollowUpDate] = useState<string>('');
 
   // Prescription Items
   const [prescriptionItems, setPrescriptionItems] = useState<any[]>([]);
 
-  const [newMed, setNewMed] = useState({ medicine: '', dosage: '', frequency: '1-0-1', duration: '5 days', instructions: 'After food' });
+  const [newMed, setNewMed] = useState({
+    medicine: '',
+    strength: '',
+    dosage: '',
+    route: 'Oral',
+    frequency: '1-0-1',
+    morning: true,
+    afternoon: false,
+    night: true,
+    foodTiming: 'After food',
+    duration: '5 days',
+    quantity: '',
+    instructions: 'After food'
+  });
 
   const fetchPatients = async () => {
     try {
@@ -55,6 +71,11 @@ export default function DoctorConsultationPage() {
   };
 
   useEffect(() => {
+    const urlPatientId =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('patientId') : null;
+    if (urlPatientId) {
+      setSelectedPatientId(urlPatientId);
+    }
     fetchPatients();
   }, []);
 
@@ -65,9 +86,26 @@ export default function DoctorConsultationPage() {
   }, [selectedPatientId]);
 
   const handleAddMed = () => {
-    if (!newMed.medicine.trim()) return;
-    setPrescriptionItems(prev => [...prev, newMed]);
-    setNewMed({ medicine: '', dosage: '', frequency: '1-0-1', duration: '5 days', instructions: 'After food' });
+    if (!newMed.medicine.trim() || !newMed.dosage.trim() || !newMed.duration.trim()) {
+      setErrorMsg('Please enter medicine name, dosage, and duration.');
+      return;
+    }
+    setErrorMsg('');
+    setPrescriptionItems(prev => [...prev, { ...newMed, foodTiming: newMed.foodTiming || newMed.instructions }]);
+    setNewMed({
+      medicine: '',
+      strength: '',
+      dosage: '',
+      route: 'Oral',
+      frequency: '1-0-1',
+      morning: true,
+      afternoon: false,
+      night: true,
+      foodTiming: 'After food',
+      duration: '5 days',
+      quantity: '',
+      instructions: 'After food'
+    });
   };
 
   const handleRemoveMed = (idx: number) => {
@@ -76,16 +114,23 @@ export default function DoctorConsultationPage() {
 
   const handleCompleteConsultation = async () => {
     if (!selectedPatientId) return;
+    if (!diagnosis.trim()) {
+      setErrorMsg('Clinical diagnosis is required before completing the consultation.');
+      return;
+    }
     setSubmitting(true);
     setSuccessMsg('');
+    setErrorMsg('');
     try {
       // 1. Create prescription if items exist
       if (prescriptionItems.length > 0) {
         await api.createPrescription({
           patientId: selectedPatientId,
+          diagnosis: diagnosis.trim(),
           items: prescriptionItems,
-          followUp,
-          generalAdvice: doctorNotes
+          followUp: followUp || followUpDate,
+          generalAdvice: doctorNotes || treatmentPlan,
+          idempotencyKey: `consult-rx-${selectedPatientId}-${Date.now()}`
         });
       }
 
@@ -93,15 +138,19 @@ export default function DoctorConsultationPage() {
       await api.completeConsultation({
         patientId: selectedPatientId,
         clinicalAssessment,
-        diagnosis,
+        diagnosis: diagnosis.trim(),
+        treatmentPlan,
         doctorNotes,
-        followUpInstructions: followUp
+        followUpInstructions: followUp,
+        followUpDate: followUpDate || undefined
       });
 
+      setPrescriptionItems([]);
       setSuccessMsg('Consultation completed successfully! Prescription issued and patient status updated.');
       fetchPatients();
+      fetchDetails(selectedPatientId);
     } catch (err: any) {
-      alert(err.message || 'Failed to complete consultation');
+      setErrorMsg(err.message || 'Failed to complete consultation');
     } finally {
       setSubmitting(false);
     }
@@ -161,6 +210,16 @@ export default function DoctorConsultationPage() {
           </div>
         </div>
 
+        {errorMsg && (
+          <div className="p-4 bg-red-50 border-2 border-red-300 text-red-900 text-sm font-black rounded-2xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-red-700" />
+              <span>{errorMsg}</span>
+            </div>
+            <button type="button" onClick={() => setErrorMsg('')} className="text-xs underline">Dismiss</button>
+          </div>
+        )}
+
         {successMsg && (
           <div className="p-4 bg-emerald-50 border-2 border-emerald-300 text-emerald-900 text-sm font-black rounded-2xl flex items-center gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-700" />
@@ -215,14 +274,41 @@ export default function DoctorConsultationPage() {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                Follow-up Instructions
+                Treatment Plan
               </label>
-              <input
-                type="text"
-                value={followUp}
-                onChange={(e) => setFollowUp(e.target.value)}
+              <textarea
+                rows={2}
+                value={treatmentPlan}
+                onChange={(e) => setTreatmentPlan(e.target.value)}
+                placeholder="Medication plan, supportive care, precautions..."
                 className="w-full px-4 py-2.5 border-2 border-slate-300 rounded-xl text-xs outline-none focus:border-emerald-600"
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Follow-up Instructions
+                </label>
+                <input
+                  type="text"
+                  value={followUp}
+                  onChange={(e) => setFollowUp(e.target.value)}
+                  placeholder="e.g. Review after 5 days"
+                  className="w-full px-4 py-2.5 border-2 border-slate-300 rounded-xl text-xs outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Follow-up Date
+                </label>
+                <input
+                  type="date"
+                  value={followUpDate}
+                  onChange={(e) => setFollowUpDate(e.target.value)}
+                  className="w-full px-4 py-2.5 border-2 border-slate-300 rounded-xl text-xs outline-none focus:border-emerald-600"
+                />
+              </div>
             </div>
           </div>
 
@@ -254,21 +340,47 @@ export default function DoctorConsultationPage() {
             {/* Add Medicine Mini-Form */}
             <div className="p-3 bg-blue-50/60 rounded-xl border border-blue-200 space-y-2">
               <span className="text-[10px] font-black uppercase text-[#1e40af] block">Add Medication</span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <input
                   type="text"
-                  placeholder="Medicine name"
+                  placeholder="Medicine name *"
                   value={newMed.medicine}
                   onChange={(e) => setNewMed({ ...newMed, medicine: e.target.value })}
-                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold"
+                  className="col-span-2 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
                 />
                 <input
                   type="text"
-                  placeholder="Dosage (e.g. 500mg)"
+                  placeholder="Strength (e.g. 500mg)"
+                  value={newMed.strength}
+                  onChange={(e) => setNewMed({ ...newMed, strength: e.target.value })}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  placeholder="Dosage * (e.g. 1 tab)"
                   value={newMed.dosage}
                   onChange={(e) => setNewMed({ ...newMed, dosage: e.target.value })}
-                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
                 />
+                <input
+                  type="text"
+                  placeholder="Duration * (5 days)"
+                  value={newMed.duration}
+                  onChange={(e) => setNewMed({ ...newMed, duration: e.target.value })}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+                <select
+                  value={newMed.foodTiming}
+                  onChange={(e) => setNewMed({ ...newMed, foodTiming: e.target.value, instructions: e.target.value })}
+                  className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="After food">After food</option>
+                  <option value="Before food">Before food</option>
+                  <option value="With food">With food</option>
+                  <option value="Any time">Any time</option>
+                </select>
               </div>
               <div className="flex gap-2">
                 <input
@@ -276,7 +388,7 @@ export default function DoctorConsultationPage() {
                   placeholder="Freq (e.g. 1-0-1)"
                   value={newMed.frequency}
                   onChange={(e) => setNewMed({ ...newMed, frequency: e.target.value })}
-                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs flex-1"
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs flex-1 bg-white"
                 />
                 <button
                   type="button"

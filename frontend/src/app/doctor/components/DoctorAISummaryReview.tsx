@@ -17,10 +17,12 @@ export const DoctorAISummaryReview: React.FC<DoctorAISummaryReviewProps> = ({
   const [editedText, setEditedText] = useState(history?.aiSummary || history?.historyOfPresentIllness || '');
   const [doctorNotes, setDoctorNotes] = useState(history?.doctorNotes || '');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const submitReview = async (status: 'Accepted' | 'Edited' | 'Rejected') => {
     if (!history?._id) return;
     setLoading(true);
+    setErrorMsg('');
     try {
       await api.reviewAISummary(history._id, {
         doctorReviewStatus: status,
@@ -30,7 +32,7 @@ export const DoctorAISummaryReview: React.FC<DoctorAISummaryReviewProps> = ({
       setIsEditing(false);
       onReviewSubmitted();
     } catch (e: any) {
-      alert(e.message || 'Failed to update review status');
+      setErrorMsg(e.message || 'Failed to update review status');
     } finally {
       setLoading(false);
     }
@@ -102,6 +104,11 @@ export const DoctorAISummaryReview: React.FC<DoctorAISummaryReviewProps> = ({
       )}
 
       {/* Summary Content */}
+      {errorMsg && (
+        <div className="p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800">
+          {errorMsg}
+        </div>
+      )}
       {isEditing ? (
         <textarea
           value={editedText}

@@ -37,6 +37,10 @@ export default function PatientRecordsPage() {
 
   const [activeTab, setActiveTab] = useState<ActiveSection>('overview');
   const [activeVisit, setActiveVisit] = useState<any>(null);
+  const [investigations, setInvestigations] = useState<any[]>([]);
+  const [consultations, setConsultations] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [liveNotice, setLiveNotice] = useState<string>('');
   const [exportingFhir, setExportingFhir] = useState(false);
 
   const handleExportFhir = async () => {
@@ -101,7 +105,12 @@ export default function PatientRecordsPage() {
         setDocuments([]);
       }
 
-      // 3. Get Prescriptions & History
+      try {
+        const notifRes = await api.getNotifications();
+        if (notifRes.success && Array.isArray(notifRes.data)) setNotifications(notifRes.data);
+      } catch (e) {}
+
+      // 3. Get Prescriptions, History, Investigations & Consultations
       if (prof?._id) {
         try {
           const rxRes = await api.getPatientPrescriptions(prof._id);
@@ -111,6 +120,16 @@ export default function PatientRecordsPage() {
         try {
           const histRes = await api.getPatientClinicalHistory(prof._id);
           if (histRes.success) setHistory(histRes.data);
+        } catch (e) {}
+
+        try {
+          const invRes = await api.getPatientInvestigations(prof._id);
+          if (invRes.success && Array.isArray(invRes.data)) setInvestigations(invRes.data);
+        } catch (e) {}
+
+        try {
+          const conRes = await api.getPatientConsultations(prof._id);
+          if (conRes.success && Array.isArray(conRes.data)) setConsultations(conRes.data);
         } catch (e) {}
       }
     } catch (err: any) {
@@ -122,35 +141,50 @@ export default function PatientRecordsPage() {
 
   useEffect(() => {
     fetchRecords();
-
-    const socket = getSocket();
-    socket.on('report-released', (data) => {
-      alert(`Doctor Notification: A medical report ("${data.filename}") has been verified and released to your portal.`);
-      fetchRecords();
-    });
-
-    socket.on('consultation-completed', () => {
-      alert('Consultation Completed: Your clinical assessment and treatment plan are updated.');
-      fetchRecords();
-    });
-
-    return () => {
-      socket.off('report-released');
-      socket.off('consultation-completed');
-    };
   }, []);
 
-  const investigationsList = [
-    { test: 'Complete Blood Count (CBC)', date: '2026-09-12', result: 'Hb: 13.8 g/dL, TLC: 7,400 /mcL, Platelets: 2.2 Lakhs', status: 'Completed', lab: 'Central Hospital Hematology Lab' },
-    { test: 'Serum Lipid Profile', date: '2026-09-10', result: 'Total Chol: 188 mg/dL, Triglycerides: 142 mg/dL, HDL: 44 mg/dL', status: 'Completed', lab: 'Clinical Biochemistry Lab' },
-    { test: '12-Lead Electrocardiogram (ECG)', date: '2026-09-08', result: 'Normal sinus rhythm, HR 72 bpm, no acute ST-T changes', status: 'Verified', lab: 'OPD Cardiology Room 102' }
-  ];
+  useEffect(() => {
+    if (!patient?._id) return;
+    const socket = getSocket();
+    const join = () => socket.emit('join-patient-room', patient._id);
 
-  const notificationsList = [
-    { title: 'Prescription Ready', time: 'Today', desc: 'Physician signed your active outpatient e-prescription. Please visit the pharmacy window.' },
-    { title: 'OPD Queue Active', time: 'Today', desc: patient?.tokenNumber ? `Your token ${patient.tokenNumber} is currently active in the waiting queue.` : 'Your outpatient visit is registered and queued for consultation.' },
-    { title: 'ABDM Health Record Synced', time: 'Yesterday', desc: 'Your Ayushman Bharat Health Account has been verified for paperless health exchange.' }
-  ];
+    const onConnect = () => {
+      join();
+      fetchRecords();
+    };
+    const onReport = (data: any) => {
+      setLiveNotice(`Report "${data?.filename || 'Document'}" verified & released to your portal.`);
+      fetchRecords();
+    };
+    const onConsult = () => {
+      setLiveNotice('Consultation completed: your clinical assessment and treatment plan are updated.');
+      fetchRecords();
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('report-released', onReport);
+    socket.on('consultation-completed', onConsult);
+    socket.on('prescription-issued', onConsult);
+    if (socket.connected) join();
+
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('report-released', onReport);
+      socket.off('consultation-completed', onConsult);
+      socket.off('prescription-issued', onConsult);
+    };
+  }, [patient?._id]);
+
+  const handleDownloadFile = async (doc: any) => {
+    try {
+      const { url } = await api.fetchDocumentBlob(doc._id);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.filename || 'medical-document';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {}
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-900">
@@ -234,6 +268,12 @@ export default function PatientRecordsPage() {
 
       {/* Main Content View Container */}
       <main className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 flex-1 w-full">
+        {liveNotice && (
+          <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-bold flex items-center justify-between gap-2">
+            <span>{liveNotice}</span>
+            <button type="button" onClick={() => setLiveNotice('')} className="underline">Dismiss</button>
+          </div>
+        )}
         
         {/* 1. HEALTH OVERVIEW TAB */}
         {activeTab === 'overview' && (
@@ -299,7 +339,7 @@ export default function PatientRecordsPage() {
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
                 <span className="text-[10px] font-bold text-slate-500 uppercase block">Chief Complaint</span>
                 <p className="text-base font-black text-slate-900 mt-1">
-                  {history?.presentingComplaint || patient?.basicHealth?.reasonForVisit || 'Acute chest discomfort and breathlessness for 2 days'}
+                  {history?.presentingComplaint || patient?.basicHealth?.reasonForVisit || 'No presenting complaint recorded'}
                 </p>
               </div>
 
@@ -307,19 +347,30 @@ export default function PatientRecordsPage() {
                 <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">History of Present Illness</span>
                   <p className="text-slate-800 mt-1">
-                    {history?.historyOfPresentIllness || 'Patient reported sudden onset retrosternal discomfort on exertion with mild dyspnea.'}
+                    {history?.historyOfPresentIllness || 'No clinical history recorded yet.'}
                   </p>
                 </div>
 
                 <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">Past Medical History</span>
                   <p className="text-slate-800 mt-1">
-                    {Array.isArray(history?.pastMedicalHistory) && history.pastMedicalHistory.length > 0 
+                    {Array.isArray(history?.pastMedicalHistory) && history.pastMedicalHistory.length > 0
                       ? history.pastMedicalHistory.join(', ')
-                      : (patient?.basicHealth?.existingConditions?.join(', ') || 'Hypertension (3 years), Type-2 Diabetes Mellitus')}
+                      : (patient?.basicHealth?.existingConditions?.join(', ') || 'None recorded')}
                   </p>
                 </div>
               </div>
+
+              {consultations.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Consultation History ({consultations.length})</span>
+                  {consultations.map((c: any) => (
+                    <div key={c._id} className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                      <strong className="text-slate-900">{c.diagnosis || 'OPD Consultation'}</strong> • {c.department} • {new Date(c.completedAt || c.consultationDate || c.createdAt).toLocaleDateString()}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -356,14 +407,13 @@ export default function PatientRecordsPage() {
                       <h4 className="text-xs font-black text-slate-900">{d.filename}</h4>
                       <p className="text-[10px] text-slate-500">{d.documentType} • Released</p>
                     </div>
-                    <a
-                      href={`${API_BASE_URL}/documents/${d._id}/file`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1 bg-emerald-700 text-white rounded text-xs font-bold"
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadFile(d)}
+                      className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-xs font-bold"
                     >
                       Download
-                    </a>
+                    </button>
                   </div>
                 ))}
               </div>
@@ -380,17 +430,19 @@ export default function PatientRecordsPage() {
             </div>
 
             <div className="divide-y divide-slate-100">
-              {investigationsList.map((inv, i) => (
-                <div key={i} className="py-4 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+              {investigations.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">No investigations recorded for this patient.</div>
+              ) : investigations.map((inv: any) => (
+                <div key={inv._id} className="py-4 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-black text-slate-900">{inv.test}</h4>
+                      <h4 className="text-sm font-black text-slate-900">{inv.testName}</h4>
                       <span className="bg-blue-100 text-[#1e40af] text-[10px] font-black px-2 py-0.5 rounded">
                         {inv.status}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-700 font-semibold">{inv.result}</p>
-                    <span className="text-[10px] text-slate-400 block">{inv.lab} • {inv.date}</span>
+                    <p className="text-xs text-slate-700 font-semibold">{inv.result || inv.notes || 'Pending result entry'}</p>
+                    <span className="text-[10px] text-slate-400 block">{inv.category} • {new Date(inv.completedDate || inv.orderedDate || inv.createdAt).toLocaleDateString()}</span>
                   </div>
                 </div>
               ))}
@@ -546,15 +598,17 @@ export default function PatientRecordsPage() {
             </div>
 
             <div className="space-y-3">
-              {notificationsList.map((notif, i) => (
-                <div key={i} className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex items-start gap-3">
+              {notifications.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">No notifications recorded.</div>
+              ) : notifications.map((notif: any) => (
+                <div key={notif._id} className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex items-start gap-3">
                   <Bell className="w-5 h-5 text-[#1e40af] flex-shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
                       <h4 className="text-xs font-black text-slate-900">{notif.title}</h4>
-                      <span className="text-[10px] text-slate-400 font-semibold">{notif.time}</span>
+                      <span className="text-[10px] text-slate-400 font-semibold">{new Date(notif.createdAt).toLocaleString()}</span>
                     </div>
-                    <p className="text-xs text-slate-600">{notif.desc}</p>
+                    <p className="text-xs text-slate-600">{notif.message}</p>
                   </div>
                 </div>
               ))}

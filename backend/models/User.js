@@ -6,7 +6,7 @@ const userSchema = new mongoose.Schema({
   role: { type: String, enum: ['PATIENT', 'DOCTOR', 'ADMIN'], required: true },
   staffSubRole: { type: String, enum: ['NONE', 'TRIAGE_NURSE', 'COUNTER_STAFF'], default: 'NONE' },
   isTriageAuthorized: { type: Boolean, default: false },
-  status: { type: String, enum: ['ACTIVE', 'PENDING', 'REJECTED'], default: 'ACTIVE' },
+  status: { type: String, enum: ['ACTIVE', 'PENDING', 'REJECTED', 'INACTIVE'], default: 'ACTIVE' },
   firstName: { type: String, required: true },
   lastName: { type: String, required: true },
   phone: { type: String },

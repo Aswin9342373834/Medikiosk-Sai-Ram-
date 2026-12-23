@@ -24,16 +24,21 @@ const queueTokenSchema = new mongoose.Schema({
 
   status: {
     type: String,
-    enum: ['BOOKED', 'CHECKED_IN', 'CALLED', 'IN_CONSULTATION', 'COMPLETED', 'SKIPPED', 'CANCELLED'],
+    enum: ['BOOKED', 'CHECKED_IN', 'CALLED', 'IN_CONSULTATION', 'COMPLETED', 'SKIPPED', 'ABSENT', 'CANCELLED'],
     default: 'BOOKED'
   },
+  clinicalReportId: { type: mongoose.Schema.Types.ObjectId, ref: 'ClinicalReport', default: null },
   skipReason: { type: String, default: '' },
+  absentReason: { type: String, default: '' },
+  deferredCount: { type: Number, default: 0 },
+  lastDeferredAt: { type: Date, default: null },
 
   checkedInAt: { type: Date },
   calledAt: { type: Date },
   consultationStartedAt: { type: Date },
   completedAt: { type: Date },
   skippedAt: { type: Date },
+  absentAt: { type: Date },
   cancelledAt: { type: Date }
 }, { timestamps: true });
 

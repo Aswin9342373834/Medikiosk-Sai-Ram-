@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node index.js",
     "seed": "node utils/seed.js",
-    "test": "jest",
+    "test": "jest --runInBand",
     "test:e2e": "node tests/automated_e2e_runner.js"
   },
   "dependencies": {
@@ -22,6 +22,8 @@
     "mongoose": "^7.4.0",
     "multer": "^1.4.5-lts.1",
     "pdf-parse": "^2.4.5",
+    "pdfkit": "^0.15.2",
+    "qrcode": "^1.5.4",
     "socket.io": "^4.7.2",
     "tesseract.js": "^7.0.0"
   },

@@ -10,68 +10,175 @@ const MedicalDocument = require('../models/MedicalDocument');
 const Consultation = require('../models/Consultation');
 const Department = require('../models/Department');
 const OpdVisit = require('../models/OpdVisit');
+const Prescription = require('../models/Prescription');
+const QueueToken = require('../models/QueueToken');
 const Kiosk = require('../models/Kiosk');
+const Notification = require('../models/Notification');
 const AuditLog = require('../models/AuditLog');
 const { authenticateUser, requireRole, createAuditLog } = require('../middleware/auth');
 
-// Live Hospital Operations KPIs
+// Live Hospital Operations KPIs & Real DB Analytics
 router.get('/stats', authenticateUser, requireRole(['ADMIN']), async (req, res) => {
   try {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
+    const weekStart = new Date(todayStart);
+    weekStart.setDate(weekStart.getDate() - 6);
+    const todayStr = new Date().toLocaleDateString('en-CA');
 
     const [
+      totalUsers,
       totalPatients,
       todayPatients,
       totalOpdVisits,
+      todayVisits,
+      weekVisits,
       waitingConsultations,
       activeConsultations,
       completedConsultations,
+      totalConsultations,
+      totalPrescriptions,
       totalDoctors,
+      approvedDoctors,
+      pendingDoctors,
       activeDoctors,
       activeKiosks,
+      totalKiosks,
       pendingDocuments,
-      redFlagHistories
+      redFlagHistories,
+      departmentsList,
+      doctorsList,
+      todayTokens,
+      allVisits,
+      allConsults,
+      allPrescriptions
     ] = await Promise.all([
+      User.countDocuments(),
       Patient.countDocuments(),
       Patient.countDocuments({ createdAt: { $gte: todayStart } }),
       OpdVisit.countDocuments(),
-      Consultation.countDocuments({ status: 'WAITING' }),
-      Consultation.countDocuments({ status: 'IN_PROGRESS' }),
+      OpdVisit.find({ createdAt: { $gte: todayStart } }).select('createdAt departmentName status'),
+      OpdVisit.find({ createdAt: { $gte: weekStart } }).select('createdAt status'),
+      QueueToken.countDocuments({ status: { $in: ['BOOKED', 'CHECKED_IN', 'CALLED'] } }),
+      QueueToken.countDocuments({ status: 'IN_CONSULTATION' }),
       Consultation.countDocuments({ status: 'COMPLETED' }),
+      Consultation.countDocuments(),
+      Prescription.countDocuments(),
       Doctor.countDocuments(),
-      Doctor.countDocuments({ isAvailable: true }),
+      Doctor.countDocuments({ approvalStatus: 'APPROVED' }),
+      Doctor.countDocuments({ approvalStatus: 'PENDING' }),
+      Doctor.countDocuments({ isAvailable: true, approvalStatus: 'APPROVED' }),
       Kiosk.countDocuments({ status: 'Online' }),
+      Kiosk.countDocuments(),
       MedicalDocument.countDocuments({ reviewStatus: 'Pending' }),
-      ClinicalHistory.countDocuments({ 'redFlags.0': { $exists: true } })
+      ClinicalHistory.countDocuments({ 'redFlags.0': { $exists: true } }),
+      Department.find().sort({ name: 1 }),
+      Doctor.find().populate('userId', 'firstName lastName email status'),
+      QueueToken.find({ clinicDate: todayStr }).select('createdAt status doctorId departmentName'),
+      OpdVisit.find().select('departmentName status doctorId'),
+      Consultation.find().select('doctorId department status createdAt'),
+      Prescription.find().select('doctorId')
     ]);
 
-    // Hourly flow for today
-    const hourlyFlow = [
-      { hour: '08:00', patients: 24 },
-      { hour: '09:00', patients: 58 },
-      { hour: '10:00', patients: 84 },
-      { hour: '11:00', patients: 112 },
-      { hour: '12:00', patients: 95 },
-      { hour: '13:00', patients: 40 },
-      { hour: '14:00', patients: 65 }
-    ];
+    const realWaiting = waitingConsultations + await Consultation.countDocuments({ status: 'WAITING' });
+
+    // Real DB Hourly Inflow for today (08:00 to 17:00)
+    const hourBuckets = {};
+    for (let h = 8; h <= 17; h++) {
+      hourBuckets[`${String(h).padStart(2, '0')}:00`] = 0;
+    }
+    for (const v of todayVisits) {
+      const hr = new Date(v.createdAt).getHours();
+      const key = `${String(Math.min(Math.max(hr, 8), 17)).padStart(2, '0')}:00`;
+      hourBuckets[key] = (hourBuckets[key] || 0) + 1;
+    }
+    for (const tok of todayTokens) {
+      const hr = new Date(tok.createdAt).getHours();
+      const key = `${String(Math.min(Math.max(hr, 8), 17)).padStart(2, '0')}:00`;
+      hourBuckets[key] = (hourBuckets[key] || 0) + 1;
+    }
+    const hourlyFlow = Object.entries(hourBuckets).map(([hour, patients]) => ({ hour, patients }));
+
+    // Daily/Weekly 7-day trend from real DB
+    const weeklyMap = {};
+    for (let d = 6; d >= 0; d--) {
+      const dt = new Date(todayStart);
+      dt.setDate(dt.getDate() - d);
+      weeklyMap[dt.toLocaleDateString('en-CA')] = { date: dt.toLocaleDateString('en-CA'), visits: 0, consultations: 0 };
+    }
+    for (const v of weekVisits) {
+      const key = new Date(v.createdAt).toLocaleDateString('en-CA');
+      if (weeklyMap[key]) weeklyMap[key].visits += 1;
+    }
+    for (const c of allConsults) {
+      const key = new Date(c.createdAt).toLocaleDateString('en-CA');
+      if (weeklyMap[key]) weeklyMap[key].consultations += 1;
+    }
+    const weeklyStats = Object.values(weeklyMap);
+
+    // Department-wise breakdown from real DB
+    const departmentStats = departmentsList.map((dept) => {
+      const deptVisits = allVisits.filter((v) => v.departmentName === dept.name);
+      const deptConsults = allConsults.filter((c) => c.department === dept.name);
+      const deptDocs = doctorsList.filter((d) => d.department === dept.name && d.approvalStatus === 'APPROVED');
+      return {
+        departmentId: dept._id,
+        name: dept.name,
+        code: dept.code,
+        patientVisits: deptVisits.length,
+        consultations: deptConsults.length,
+        activeDoctors: deptDocs.length
+      };
+    });
+
+    // Doctor-wise consultation & prescription counts from real DB
+    const doctorStats = doctorsList.map((doc) => {
+      const uid = doc.userId?._id ? String(doc.userId._id) : String(doc.userId || '');
+      const docConsults = allConsults.filter((c) => String(c.doctorId) === uid);
+      const docCompleted = docConsults.filter((c) => c.status === 'COMPLETED').length;
+      const docRx = allPrescriptions.filter((p) => String(p.doctorId) === uid).length;
+      const docTokensToday = todayTokens.filter((t) => String(t.doctorId) === uid);
+      return {
+        doctorId: doc._id,
+        userId: uid,
+        name: doc.name,
+        department: doc.department,
+        approvalStatus: doc.approvalStatus,
+        isAvailable: doc.isAvailable,
+        roomNumber: doc.roomNumber,
+        totalConsultations: docConsults.length,
+        completedConsultations: docCompleted,
+        totalPrescriptions: docRx,
+        todayQueueCount: docTokensToday.length
+      };
+    });
 
     res.json({
       success: true,
       data: {
+        totalUsers,
         totalPatients,
-        todayPatients: todayPatients || totalPatients,
+        todayPatients,
         totalOpdVisits,
-        waitingConsultations,
+        todayOpdVisits: todayVisits.length,
+        completedOpdVisits: allVisits.filter((v) => v.status === 'COMPLETED').length,
+        waitingConsultations: realWaiting,
         activeConsultations,
         completedConsultations,
+        totalConsultations,
+        totalPrescriptions,
         totalDoctors,
-        activeDoctors: activeDoctors || totalDoctors,
+        approvedDoctors,
+        pendingDoctors,
+        activeDoctors,
         activeKiosks,
+        totalKiosks,
         pendingDocuments,
         attentionAlerts: redFlagHistories,
-        hourlyFlow
+        hourlyFlow,
+        weeklyStats,
+        departmentStats,
+        doctorStats
       }
     });
   } catch (error) {
@@ -240,9 +347,9 @@ router.get('/schemes', authenticateUser, requireRole(['ADMIN']), async (req, res
       success: true,
       data: {
         schemes: [
-          { name: 'Ayushman Bharat (PM-JAY)', enrolled: pmjayCount || 128 },
-          { name: 'State Health Scheme (CMCHIS)', enrolled: cmchisCount || 74 },
-          { name: 'Other Recognized Schemes', enrolled: otherSchemeCount || 35 }
+          { name: 'Ayushman Bharat (PM-JAY)', enrolled: pmjayCount },
+          { name: 'State Health Scheme (CMCHIS)', enrolled: cmchisCount },
+          { name: 'Other Recognized Schemes', enrolled: otherSchemeCount }
         ]
       }
     });
@@ -301,6 +408,22 @@ router.patch('/doctor-requests/:doctorId/approve', authenticateUser, requireRole
       .populate('userId', 'email phone firstName lastName status createdAt')
       .populate('reviewedBy', 'firstName lastName email');
 
+    await Notification.create({
+      userId: doctor.userId,
+      recipientRole: 'DOCTOR',
+      title: 'Doctor Account Approved',
+      message: `Your medical credentials (${doctor.licenseNumber}) were approved. Doctor Cockpit access is now active.`,
+      type: 'Info',
+      actionUrl: '/doctor'
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`doctor-${doctor.userId}`).emit('doctor-approval-updated', { approvalStatus: 'APPROVED', doctor: updated });
+      io.to('doctors-room').emit('doctor-approval-updated', { doctorId: doctor._id, approvalStatus: 'APPROVED' });
+      io.to('admin-queue-room').emit('doctor-approval-updated', { doctorId: doctor._id, approvalStatus: 'APPROVED' });
+    }
+
     res.json({ success: true, message: 'Doctor account approved and activated.', data: updated });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -339,6 +462,12 @@ router.patch('/doctor-requests/:doctorId/reject', authenticateUser, requireRole(
     const updated = await Doctor.findById(doctor._id)
       .populate('userId', 'email phone firstName lastName status createdAt')
       .populate('reviewedBy', 'firstName lastName email');
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`doctor-${doctor.userId}`).emit('doctor-approval-updated', { approvalStatus: 'REJECTED', doctor: updated });
+      io.to('admin-queue-room').emit('doctor-approval-updated', { doctorId: doctor._id, approvalStatus: 'REJECTED' });
+    }
 
     res.json({ success: true, message: 'Doctor registration request rejected.', data: updated });
   } catch (error) {
@@ -461,6 +590,144 @@ router.delete('/invitations/:id', authenticateUser, requireRole(['ADMIN']), asyn
     );
 
     res.json({ success: true, message: 'Admin invitation revoked.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Unified User Directory (Patients + Doctors + Admins for Admin Console)
+router.get('/users', authenticateUser, requireRole(['ADMIN']), async (req, res) => {
+  try {
+    const q = (req.query.q || '').toString().trim().toLowerCase();
+    const roleFilter = (req.query.role || 'ALL').toString().toUpperCase();
+
+    const filter = ['PATIENT', 'DOCTOR', 'ADMIN'].includes(roleFilter) ? { role: roleFilter } : {};
+    const users = await User.find(filter).select('-password').sort({ createdAt: -1 });
+    const [patients, doctors] = await Promise.all([
+      Patient.find().select('userId name abhaId uhid contactNumber department opNumber currentStatus'),
+      Doctor.find().select('userId name licenseNumber department specialization qualification approvalStatus isAvailable roomNumber')
+    ]);
+
+    const patMap = {};
+    for (const p of patients) patMap[String(p.userId)] = p;
+    const docMap = {};
+    for (const d of doctors) docMap[String(d.userId)] = d;
+
+    const merged = users
+      .map((u) => {
+        const uid = String(u._id);
+        return {
+          ...u.toObject(),
+          patientProfile: patMap[uid] || null,
+          doctorProfile: docMap[uid] || null
+        };
+      })
+      .filter((u) => {
+        if (!q) return true;
+        return (
+          u.email?.toLowerCase().includes(q) ||
+          u.firstName?.toLowerCase().includes(q) ||
+          u.lastName?.toLowerCase().includes(q) ||
+          u.patientProfile?.abhaId?.toLowerCase().includes(q) ||
+          u.doctorProfile?.licenseNumber?.toLowerCase().includes(q) ||
+          u.doctorProfile?.department?.toLowerCase().includes(q)
+        );
+      });
+
+    res.json({ success: true, data: merged });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Activate or Deactivate User Account (Admin Only)
+router.patch('/users/:userId/status', authenticateUser, requireRole(['ADMIN']), async (req, res) => {
+  try {
+    const nextStatus = String(req.body?.status || '').toUpperCase();
+    if (!['ACTIVE', 'INACTIVE'].includes(nextStatus)) {
+      return res.status(400).json({ success: false, message: 'status must be ACTIVE or INACTIVE.' });
+    }
+    if (String(req.params.userId) === String(req.user.id) && nextStatus === 'INACTIVE') {
+      return res.status(400).json({ success: false, message: 'Administrators cannot deactivate their own account.' });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.params.userId,
+      { $set: { status: nextStatus } },
+      { new: true }
+    ).select('-password');
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    if (user.role === 'DOCTOR') {
+      await Doctor.findOneAndUpdate(
+        { userId: user._id },
+        { $set: { isAvailable: nextStatus === 'ACTIVE' } }
+      );
+    }
+
+    await createAuditLog(
+      req.user.id,
+      'ADMIN',
+      'USER_STATUS_UPDATED',
+      'User',
+      user._id,
+      'Success',
+      `Set user ${user.email} (${user.role}) status to ${nextStatus}`
+    );
+
+    res.json({ success: true, message: `User status updated to ${nextStatus}.`, data: user });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Assign Doctor to Department & Schedule (Admin Only)
+router.patch('/doctors/:doctorId/assign', authenticateUser, requireRole(['ADMIN']), async (req, res) => {
+  try {
+    const { departmentId, roomNumber, isAvailable, opdSchedule } = req.body;
+    const doctor = await Doctor.findById(req.params.doctorId);
+    if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found.' });
+
+    if (departmentId) {
+      const dept = await Department.findById(departmentId);
+      if (!dept) return res.status(404).json({ success: false, message: 'Department not found.' });
+      doctor.departmentId = dept._id;
+      doctor.department = dept.name;
+    }
+    if (roomNumber !== undefined) doctor.roomNumber = String(roomNumber).trim();
+    if (isAvailable !== undefined) doctor.isAvailable = Boolean(isAvailable);
+    if (opdSchedule && typeof opdSchedule === 'object') {
+      doctor.opdSchedule = {
+        days: Array.isArray(opdSchedule.days) ? opdSchedule.days : doctor.opdSchedule?.days || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        startTime: opdSchedule.startTime || doctor.opdSchedule?.startTime || '09:00',
+        endTime: opdSchedule.endTime || doctor.opdSchedule?.endTime || '13:00',
+        slotCapacity: Number(opdSchedule.slotCapacity) || doctor.opdSchedule?.slotCapacity || 30
+      };
+    }
+
+    await doctor.save();
+
+    // Sync activeDoctors counter on Department
+    if (doctor.departmentId) {
+      const count = await Doctor.countDocuments({ departmentId: doctor.departmentId, approvalStatus: 'APPROVED' });
+      await Department.findByIdAndUpdate(doctor.departmentId, { $set: { activeDoctors: count } });
+    }
+
+    await createAuditLog(
+      req.user.id,
+      'ADMIN',
+      'DOCTOR_ASSIGNED_DEPARTMENT',
+      'Doctor',
+      doctor._id,
+      'Success',
+      `Assigned ${doctor.name} to ${doctor.department} (${doctor.roomNumber})`
+    );
+
+    const updated = await Doctor.findById(doctor._id)
+      .populate('userId', 'firstName lastName email status phone')
+      .populate('departmentId', 'name code');
+
+    res.json({ success: true, message: 'Doctor department & schedule updated.', data: updated });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
